@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AndroidButton } from "../components/AndroidButton";
 import { AppStoreButton } from "../components/AppStoreButton";
 import { BulletList } from "../components/BulletList";
+import { DarkModeToggle } from "../components/DarkModeToggle";
 import {
   Card,
   CardContent,
@@ -112,17 +113,17 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-background">
       <nav className="sticky top-0 z-50 border-b border-border bg-background/80 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6">
           <a href="#" className="flex shrink-0 items-center gap-2">
             <Image
               src="/AudioFlashLogo3.png"
               alt="AudioFlash logo"
               width={64}
               height={64}
-              className="object-contain"
+              className="h-10 w-10 object-contain sm:h-16 sm:w-16"
               priority
             />
-            <span className="matrix-text-glow text-lg font-semibold tracking-tight text-foreground">AudioFlash</span>
+            <span className="matrix-text-glow text-base font-semibold tracking-tight text-foreground sm:text-lg">AudioFlash</span>
           </a>
           <div className="hidden items-center gap-6 md:flex">
             {navLinks.map((link) => (
@@ -138,11 +139,11 @@ export default function HomePage() {
           <div className="flex items-center gap-3">
             <a
               href="#download"
-              className="matrix-glow whitespace-nowrap rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+              className="matrix-glow whitespace-nowrap rounded-xl bg-primary px-2 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 sm:px-4 sm:text-sm"
             >
               Get the App
             </a>
-            {/* <DarkModeToggle className="shrink-0" /> */}
+            <DarkModeToggle className="shrink-0" />
           </div>
         </div>
       </nav>

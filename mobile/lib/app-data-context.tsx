@@ -26,6 +26,7 @@ import {
   fetchSessionStats,
   fetchReviews,
 } from "./api";
+import { getBlockingStartupError } from "./startup-error";
 
 interface AppDataContextValue {
   ready: boolean;
@@ -125,9 +126,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     !cacheReset.inProgress &&
     queriesSettled &&
     (!needsMinTime || minTimeElapsed);
+  const blockingError = getBlockingStartupError(results);
   const error =
-    results.find((result) => result.error)?.error
-      ? ((results.find((result) => result.error)?.error as any)?.message as string | undefined) ??
+    blockingError
+      ? ((blockingError as any)?.message as string | undefined) ??
         "We couldn't load app data."
       : null;
 
