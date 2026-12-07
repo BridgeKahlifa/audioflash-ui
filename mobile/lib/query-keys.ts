@@ -23,6 +23,7 @@ export const queryKeys = {
   languages:        ()               => ["languages"]                as const,
   sessions:         (userId: string) => ["sessions",         userId] as const,
   sessionStats:     (userId: string) => ["sessionStats",     userId] as const,
+  storyResults:     (userId: string) => ["storyResults",     userId] as const,
   savedReviews:     (userId: string) => ["savedReviews",     userId] as const,
   decks:            (userId: string) => ["decks",            userId] as const,
   deck:             (userIdOrArgs: string | DeckScopedQueryKeyArgs, deckId?: string) => {

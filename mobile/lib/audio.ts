@@ -429,3 +429,29 @@ export function stopSpeaking(): void {
 
   Speech.stop();
 }
+
+export async function isSpeechPlaying(): Promise<boolean> {
+  try {
+    return await Speech.isSpeakingAsync();
+  } catch {
+    return false;
+  }
+}
+
+export function pauseSpeaking(): void {
+  if (webSpeakTimer) {
+    clearTimeout(webSpeakTimer);
+    webSpeakTimer = null;
+  }
+
+  // expo-speech pause() is unavailable on Android; stopping is the closest equivalent.
+  if (Platform.OS === "android") {
+    Speech.stop();
+    return;
+  }
+
+  Speech.pause().catch((error) => {
+    captureGlobalHandledException(error, { error_context: "audio_pause_failed" });
+    Speech.stop();
+  });
+}

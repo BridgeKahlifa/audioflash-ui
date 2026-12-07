@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,16 +17,19 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { LanguagePickerModal } from "../components/LanguagePickerModal";
 import { PlaybackSpeedSlider } from "../components/PlaybackSpeedSlider";
 import { useAnalytics } from "../lib/analytics";
-import { ensureSpeechVoiceAvailable, speakText, stopSpeaking } from "../lib/audio";
+import { ensureSpeechVoiceAvailable, isSpeechPlaying, pauseSpeaking, speakText, stopSpeaking } from "../lib/audio";
 import {
   ApiError,
   generateStoryQuiz,
   isLimitReachedError,
+  submitStoryQuizResult,
   type ApiStoryQuiz,
+  type ApiStoryQuizChoice,
+  type ApiStoryDeckCardUse,
 } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 import { MAX_FREE_DIFFICULTY } from "../lib/entitlements";
-import { queryKeys, useEntitlements, useLanguages } from "../lib/queries";
+import { queryKeys, useDecks, useEntitlements, useLanguages } from "../lib/queries";
 import { useAppTheme } from "../lib/theme-context";
 
 const TOPIC_POOL = [
@@ -89,9 +93,31 @@ function getNextTopicSuggestions() {
 
 type GeneratedStory = {
   quiz: ApiStoryQuiz;
+  languageId: string;
   languageName: string;
   difficulty: number;
+  topic: string;
 };
+
+function storySegments(story: string, uses: ApiStoryDeckCardUse[]) {
+  const matches = uses
+    .map((use) => {
+      const start = story.toLocaleLowerCase().indexOf(use.story_form.toLocaleLowerCase());
+      return { start, end: start + use.story_form.length };
+    })
+    .filter((match) => match.start >= 0)
+    .sort((a, b) => a.start - b.start);
+  const segments: { text: string; highlighted: boolean }[] = [];
+  let cursor = 0;
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    if (match.start > cursor) segments.push({ text: story.slice(cursor, match.start), highlighted: false });
+    segments.push({ text: story.slice(match.start, match.end), highlighted: true });
+    cursor = match.end;
+  }
+  segments.push({ text: story.slice(cursor), highlighted: false });
+  return segments;
+}
 
 export default function Stories() {
   const { session, profile, isDevAuth } = useAuth();
@@ -100,6 +126,7 @@ export default function Stories() {
   const queryClient = useQueryClient();
   const userId = session?.user?.id ?? (isDevAuth ? "dev" : "");
   const { data: languagesData = [], isPending: languagesLoading, error: languagesError } = useLanguages();
+  const { data: decks = [], isPending: decksLoading, error: decksError } = useDecks();
   const { data: entitlements } = useEntitlements();
   const languages = useMemo(
     () => languagesData.filter((language) => !language.language.toLowerCase().includes("coming soon")),
@@ -114,12 +141,17 @@ export default function Stories() {
   const [difficultyLevel, setDifficultyLevel] = useState(1);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [showLanguagePicker, setShowLanguagePicker] = useState(false);
+  const [showDeckPicker, setShowDeckPicker] = useState(false);
+  const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [audioError, setAudioError] = useState("");
   const [generated, setGenerated] = useState<GeneratedStory | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [revealedChoice, setRevealedChoice] = useState<{ choice: ApiStoryQuizChoice; correct: boolean } | null>(null);
+  const [storyPlaying, setStoryPlaying] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -130,6 +162,8 @@ export default function Stories() {
   const selectedLanguage = languages.find(
     (language) => String(language.id) === selectedLanguageId,
   );
+  const selectedDeck = decks.find((deck) => deck.id === selectedDeckId);
+  const availableDecks = decks.filter((deck) => !deck.archived_at && deck.card_count !== 0);
   const lockHighDifficulty = entitlements?.tier === "free";
   const outOfGenerations =
     !!entitlements &&
@@ -157,6 +191,20 @@ export default function Stories() {
 
   useEffect(() => () => stopSpeaking(), []);
 
+  useEffect(() => {
+    if (!storyPlaying) return;
+    let cancelled = false;
+    const interval = setInterval(() => {
+      void isSpeechPlaying().then((speaking) => {
+        if (!cancelled && !speaking) setStoryPlaying(false);
+      });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [storyPlaying]);
+
   async function handleGenerate() {
     if (!canGenerate) return;
     if (!isDevAuth && !session?.access_token) {
@@ -169,6 +217,7 @@ export default function Stories() {
     }
 
     setIsGenerating(true);
+    setRevealedChoice(null);
     setErrorMessage("");
     setAudioError("");
     posthog?.capture("story_generate_started", {
@@ -181,11 +230,14 @@ export default function Stories() {
         language_id: String(selectedLanguage.id),
         topic: topic.trim(),
         difficulty_level: difficultyLevel,
+        ...(selectedDeckId ? { deck_id: selectedDeckId } : {}),
       });
       setGenerated({
         quiz,
+        languageId: String(selectedLanguage.id),
         languageName: selectedLanguage.language,
         difficulty: difficultyLevel,
+        topic: topic.trim(),
       });
       setAnswers({});
       setSubmitted(false);
@@ -224,15 +276,41 @@ export default function Stories() {
   function handlePlayStory() {
     if (!generated) return;
     setAudioError("");
+    setStoryPlaying(true);
     void speakText(generated.quiz.story, generated.languageName, playbackSpeed).catch((error: unknown) => {
       console.error(error);
+      setStoryPlaying(false);
       setAudioError("Couldn't play the story. Please check that a voice is installed for this language.");
     });
+  }
+
+  function handlePauseStory() {
+    pauseSpeaking();
+    setStoryPlaying(false);
+  }
+
+  async function saveStoryResult(story: GeneratedStory, selectedAnswers: Record<number, string>) {
+    setSaveStatus("saving");
+    try {
+      await submitStoryQuizResult(isDevAuth ? null : session?.access_token, {
+        language_id: story.languageId,
+        topic: story.topic,
+        difficulty_level: story.difficulty,
+        questions: story.quiz.questions,
+        answers: story.quiz.questions.map((_, index) => selectedAnswers[index] as ApiStoryQuizChoice["id"]),
+      });
+      setSaveStatus("saved");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.storyResults(userId) });
+    } catch (error) {
+      console.error("Could not save story result", error);
+      setSaveStatus("error");
+    }
   }
 
   function handleSubmitAnswers() {
     if (!generated || generated.quiz.questions.some((_, index) => !answers[index])) return;
     setSubmitted(true);
+    void saveStoryResult(generated, answers);
     posthog?.capture("story_quiz_submitted", {
       language: generated.languageName,
       difficulty: generated.difficulty,
@@ -242,15 +320,19 @@ export default function Stories() {
 
   function handleStartOver() {
     stopSpeaking();
+    setRevealedChoice(null);
+    setStoryPlaying(false);
     setGenerated(null);
     setAnswers({});
     setSubmitted(false);
+    setSaveStatus("idle");
     setErrorMessage("");
     setAudioError("");
   }
 
   function handleBack() {
     stopSpeaking();
+    setStoryPlaying(false);
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)");
   }
@@ -330,11 +412,35 @@ export default function Stories() {
 
                 <View>
                   <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
+                    Use a deck (optional)
+                  </Text>
+                  <Pressable
+                    onPress={() => setShowDeckPicker(true)}
+                    disabled={decksLoading || !!decksError}
+                    className="flex-row items-center justify-between rounded-2xl bg-card border border-border px-4 py-4"
+                    accessibilityRole="button"
+                    accessibilityLabel="Choose a deck for this story"
+                  >
+                    <Text className="text-foreground" style={{ fontFamily }}>
+                      {decksLoading ? "Loading decks…" : selectedDeck?.name ?? "No deck · use scenario only"}
+                    </Text>
+                    <Ionicons name="chevron-down" size={18} color="#A0A0A0" />
+                  </Pressable>
+                  {selectedDeck ? (
+                    <Text className="text-muted text-xs mt-2" style={{ fontFamily }}>
+                      The story will naturally use up to three cards from this deck.
+                    </Text>
+                  ) : null}
+                  {decksError ? <Text className="text-red-500 text-sm mt-2" style={{ fontFamily }}>Couldn't load decks.</Text> : null}
+                </View>
+
+                <View>
+                  <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
                     Language
                   </Text>
                   <Pressable
                     onPress={() => setShowLanguagePicker(true)}
-                    disabled={languagesLoading || languages.length === 0}
+                    disabled={!!selectedDeck || languagesLoading || languages.length === 0}
                     className="flex-row items-center justify-between rounded-2xl bg-card border border-border px-4 py-4"
                   >
                     <Text className="text-foreground" style={{ fontFamily }}>
@@ -344,6 +450,7 @@ export default function Stories() {
                     </Text>
                     <Ionicons name="chevron-down" size={18} color="#A0A0A0" />
                   </Pressable>
+                  {selectedDeck ? <Text className="text-muted text-xs mt-2" style={{ fontFamily }}>Language is set by the selected deck.</Text> : null}
                   {languagesError ? (
                     <Text className="text-red-500 text-sm mt-2" style={{ fontFamily }}>
                       Couldn't load languages. Please try again later.
@@ -427,14 +534,14 @@ export default function Stories() {
                     {generated.languageName} · Level {generated.difficulty}
                   </Text>
                   <Pressable
-                    onPress={handlePlayStory}
+                    onPress={storyPlaying ? handlePauseStory : handlePlayStory}
                     className="flex-row items-center justify-center gap-2 rounded-xl bg-primary py-3"
                     accessibilityRole="button"
-                    accessibilityLabel="Play story audio"
+                    accessibilityLabel={storyPlaying ? "Pause story audio" : "Play story audio"}
                   >
-                    <Ionicons name="volume-high" size={20} color="#FFFFFF" />
+                    <Ionicons name={storyPlaying ? "pause" : "volume-high"} size={20} color="#FFFFFF" />
                     <Text className="text-primary-foreground font-semibold" style={{ fontFamily }}>
-                      Play story
+                      {storyPlaying ? "Pause story" : "Play story"}
                     </Text>
                   </Pressable>
                   <PlaybackSpeedSlider
@@ -452,7 +559,7 @@ export default function Stories() {
                   ) : null}
                   {!submitted ? (
                     <Text className="text-muted text-xs text-center mt-3" style={{ fontFamily }}>
-                      The transcript, pinyin, and English translation appear after you check your answers.
+                      The transcript, pronunciation guide when available, and English translation appear after you check your answers.
                     </Text>
                   ) : null}
                 </View>
@@ -462,6 +569,12 @@ export default function Stories() {
                     <Text className="text-foreground font-semibold text-lg" style={{ fontFamily }}>
                       Your score: {score}/{generated.quiz.questions.length}
                     </Text>
+                    {saveStatus === "saving" ? <Text className="text-muted text-xs mt-1" style={{ fontFamily }}>Saving score…</Text> : null}
+                    {saveStatus === "error" ? (
+                      <Pressable onPress={() => void saveStoryResult(generated, answers)} accessibilityRole="button" className="mt-2">
+                        <Text className="text-red-500 text-sm" style={{ fontFamily }}>Score not saved. Tap to retry.</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
                 ) : null}
 
@@ -482,10 +595,13 @@ export default function Stories() {
                           <Pressable
                             key={choice.id}
                             onPress={() => {
-                              if (submitted) return;
+                              if (submitted) {
+                                if (correct || incorrect) setRevealedChoice({ choice, correct });
+                                return;
+                              }
                               setAnswers((current) => ({ ...current, [questionIndex]: choice.id }));
                             }}
-                            disabled={submitted}
+                            disabled={submitted && !correct && !incorrect}
                             className={`flex-row items-center gap-3 rounded-xl border px-3 py-3 ${
                               selected && !submitted ? "bg-accent border-primary" : "bg-background border-border"
                             }`}
@@ -497,7 +613,8 @@ export default function Stories() {
                                   : undefined
                             }
                             accessibilityRole="button"
-                            accessibilityState={{ selected, disabled: submitted }}
+                            accessibilityLabel={submitted && (correct || incorrect) ? `Show ${choice.text} in ${generated.languageName}` : choice.text}
+                            accessibilityState={{ selected, disabled: submitted && !correct && !incorrect }}
                           >
                             <View className="w-7 h-7 rounded-full border border-border items-center justify-center">
                               <Text className="text-foreground text-xs font-semibold" style={{ fontFamily }}>
@@ -509,6 +626,7 @@ export default function Stories() {
                             </Text>
                             {correct ? <Ionicons name="checkmark-circle" size={20} color="#22C55E" /> : null}
                             {incorrect ? <Ionicons name="close-circle" size={20} color="#EF4444" /> : null}
+                            {submitted && (correct || incorrect) ? <Ionicons name="information-circle-outline" size={18} color="#8B6E66" /> : null}
                           </Pressable>
                         );
                       })}
@@ -523,11 +641,15 @@ export default function Stories() {
                         Story transcript
                       </Text>
                       <Text className="text-foreground text-lg leading-7" style={{ fontFamily }}>
-                        {generated.quiz.story}
+                        {storySegments(generated.quiz.story, generated.quiz.deck_cards_used ?? []).map((segment, index) => (
+                          <Text key={index} style={segment.highlighted ? { backgroundColor: "#FFDEB5", color: "#1A1A1A" } : undefined}>
+                            {segment.text}
+                          </Text>
+                        ))}
                       </Text>
-                      {generated.quiz.story_pinyin ? (
+                      {generated.quiz.story_pronunciation || generated.quiz.story_pinyin ? (
                         <Text className="text-muted text-sm leading-6 mt-3" style={{ fontFamily }}>
-                          {generated.quiz.story_pinyin}
+                          {generated.quiz.story_pronunciation || generated.quiz.story_pinyin}
                         </Text>
                       ) : null}
                       {generated.quiz.story_translation ? (
@@ -538,6 +660,16 @@ export default function Stories() {
                           <Text className="text-foreground text-base leading-6 mt-1" style={{ fontFamily }}>
                             {generated.quiz.story_translation}
                           </Text>
+                        </View>
+                      ) : null}
+                      {generated.quiz.deck_cards_used?.length ? (
+                        <View className="mt-4 border-t border-border pt-3">
+                          <Text className="text-muted text-xs font-semibold uppercase tracking-wide mb-2" style={{ fontFamily }}>From your deck</Text>
+                          {generated.quiz.deck_cards_used.map((use) => (
+                            <Text key={`${use.card_index}-${use.story_form}`} className="text-foreground text-sm mb-1" style={{ fontFamily }}>
+                              {use.source_text ?? use.story_form} · {use.translation ?? use.story_form}
+                            </Text>
+                          ))}
                         </View>
                       ) : null}
                     </View>
@@ -583,6 +715,59 @@ export default function Stories() {
         }}
         onClose={() => setShowLanguagePicker(false)}
       />
+      <Modal visible={showDeckPicker} transparent animationType="fade" onRequestClose={() => setShowDeckPicker(false)}>
+        <View className="flex-1 justify-center px-6" style={{ backgroundColor: "rgba(0,0,0,0.5)" }}>
+          <Pressable className="absolute inset-0" onPress={() => setShowDeckPicker(false)} accessibilityLabel="Close deck picker" />
+          <View className="rounded-2xl bg-card p-4 max-h-96">
+            <Text className="text-foreground font-semibold text-base mb-2" style={{ fontFamily }}>Story deck</Text>
+            <ScrollView>
+              <Pressable onPress={() => { setSelectedDeckId(null); setShowDeckPicker(false); }} className="py-3" accessibilityRole="button">
+                <Text className="text-foreground" style={{ fontFamily }}>No deck · use scenario only</Text>
+              </Pressable>
+              {availableDecks.map((deck) => (
+                <Pressable key={deck.id} onPress={() => {
+                  setSelectedDeckId(deck.id);
+                  setSelectedLanguageId(deck.language_id);
+                  setShowDeckPicker(false);
+                  const language = languages.find((item) => String(item.id) === deck.language_id);
+                  if (language) void ensureSpeechVoiceAvailable(language.language);
+                }} className="py-3" accessibilityRole="button">
+                  <Text className="text-foreground" style={{ fontFamily }}>{deck.name}</Text>
+                  <Text className="text-muted text-xs" style={{ fontFamily }}>{deck.card_count ?? 0} cards</Text>
+                </Pressable>
+              ))}
+              {availableDecks.length === 0 ? <Text className="text-muted py-3" style={{ fontFamily }}>No decks with cards yet.</Text> : null}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!revealedChoice}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRevealedChoice(null)}
+      >
+        <View className="flex-1 justify-center px-6" style={{ backgroundColor: "rgba(0,0,0,0.5)" }}>
+          <Pressable className="absolute inset-0" onPress={() => setRevealedChoice(null)} accessibilityLabel="Close answer pronunciation" />
+          <View className="rounded-2xl border border-border bg-card p-5">
+            <View className="flex-row items-center justify-between mb-3">
+              <Text className="text-foreground font-semibold" style={{ fontFamily }}>
+                {revealedChoice?.correct ? "Correct answer" : "Your answer"}
+              </Text>
+              <Pressable onPress={() => setRevealedChoice(null)} accessibilityRole="button" accessibilityLabel="Close answer pronunciation">
+                <Ionicons name="close" size={22} color="#8B6E66" />
+              </Pressable>
+            </View>
+            <Text className="text-muted mb-3" style={{ fontFamily }}>{revealedChoice?.choice.text}</Text>
+            <Text className="text-foreground text-xl font-semibold" style={{ fontFamily }}>
+              {revealedChoice?.choice.target_text || "Translation unavailable"}
+            </Text>
+            {revealedChoice?.choice.pronunciation || revealedChoice?.choice.pinyin ? (
+              <Text className="text-primary mt-2 text-base" style={{ fontFamily }}>{revealedChoice.choice.pronunciation || revealedChoice.choice.pinyin}</Text>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

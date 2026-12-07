@@ -8,6 +8,7 @@ import {
   fetchLanguages,
   fetchSessions,
   fetchSessionStats,
+  fetchStoryQuizResults,
   fetchReviews,
   fetchDecks,
   fetchDeck,
@@ -129,6 +130,18 @@ export function useSessionStats() {
     queryKey: queryKeys.sessionStats(userId),
     queryFn:  () => fetchSessionStats(token ?? null),
     enabled:  !!(token || isDevAuth),
+    staleTime: STALE.user,
+  });
+}
+
+export function useStoryQuizResults() {
+  const { session, isDevAuth } = useAuth();
+  const token = session?.access_token;
+  const userId = session?.user?.id ?? (isDevAuth ? "dev" : "");
+  return useQuery({
+    queryKey: queryKeys.storyResults(userId),
+    queryFn: () => fetchStoryQuizResults(token ?? null),
+    enabled: !!(token || isDevAuth),
     staleTime: STALE.user,
   });
 }
