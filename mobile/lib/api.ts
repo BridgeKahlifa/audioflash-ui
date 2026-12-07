@@ -629,11 +629,22 @@ export interface ApiStoryQuizRequest {
   language_id: string;
   topic: string;
   difficulty_level: number;
+  deck_id?: string;
+}
+
+export interface ApiStoryDeckCardUse {
+  card_index: number;
+  story_form: string;
+  source_text: string | null;
+  translation: string | null;
 }
 
 export interface ApiStoryQuizChoice {
   id: "A" | "B" | "C" | "D";
   text: string;
+  target_text?: string | null;
+  pinyin?: string | null;
+  pronunciation?: string | null;
 }
 
 export interface ApiStoryQuizQuestion {
@@ -645,8 +656,50 @@ export interface ApiStoryQuizQuestion {
 export interface ApiStoryQuiz {
   story: string;
   story_pinyin: string | null;
+  story_pronunciation?: string | null;
   story_translation?: string;
   questions: ApiStoryQuizQuestion[];
+  deck_cards_used?: ApiStoryDeckCardUse[];
+}
+
+export interface ApiStoryQuizResult {
+  id: string;
+  language_id: string;
+  difficulty_level: number;
+  topic: string | null;
+  questions_total: number;
+  questions_correct: number;
+  score_percent: number;
+  created_at: string;
+}
+
+export interface ApiSubmitStoryQuizResult {
+  language_id: string;
+  topic: string;
+  difficulty_level: number;
+  questions: ApiStoryQuizQuestion[];
+  answers: ApiStoryQuizChoice["id"][];
+}
+
+export async function submitStoryQuizResult(
+  token: string | null | undefined,
+  body: ApiSubmitStoryQuizResult,
+): Promise<ApiStoryQuizResult> {
+  const res = await apiFetch(`${API_BASE_URL}/stories/results`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(body),
+  });
+  return parseJson<ApiStoryQuizResult>(res);
+}
+
+export async function fetchStoryQuizResults(
+  token: string | null | undefined,
+): Promise<ApiStoryQuizResult[]> {
+  const res = await apiFetch(`${API_BASE_URL}/stories/results?limit=500`, {
+    headers: authHeaders(token),
+  });
+  return parseJson<ApiStoryQuizResult[]>(res);
 }
 
 export async function generateLesson(
