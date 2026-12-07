@@ -625,6 +625,30 @@ export interface ApiGeneratedLesson {
   flashcards: ApiEphemeralCard[];
 }
 
+export interface ApiStoryQuizRequest {
+  language_id: string;
+  topic: string;
+  difficulty_level: number;
+}
+
+export interface ApiStoryQuizChoice {
+  id: "A" | "B" | "C" | "D";
+  text: string;
+}
+
+export interface ApiStoryQuizQuestion {
+  question: string;
+  choices: ApiStoryQuizChoice[];
+  correct_choice_id: ApiStoryQuizChoice["id"];
+}
+
+export interface ApiStoryQuiz {
+  story: string;
+  story_pinyin: string | null;
+  story_translation?: string;
+  questions: ApiStoryQuizQuestion[];
+}
+
 export async function generateLesson(
   token: string | null | undefined,
   body: ApiGenerateRequest,
@@ -645,6 +669,18 @@ export async function generateLesson(
       _clientId: Math.random().toString(36).slice(2),
     })),
   };
+}
+
+export async function generateStoryQuiz(
+  token: string | null | undefined,
+  body: ApiStoryQuizRequest,
+): Promise<ApiStoryQuiz> {
+  const res = await apiFetch(`${API_BASE_URL}/stories/generate`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(body),
+  });
+  return parseJson<ApiStoryQuiz>(res);
 }
 
 export interface ApiReplaceRequest {

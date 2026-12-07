@@ -215,6 +215,7 @@ function RootNavigator() {
         <Stack.Screen name="(onboarding)" />
         <Stack.Screen name="(tabs)" options={{ animation: "none" }} />
         <Stack.Screen name="generate" options={{ animation: "none" }} />
+        <Stack.Screen name="stories" options={{ animation: "none" }} />
         <Stack.Screen name="first-lesson" options={{ animation: "fade" }} />
         <Stack.Screen name="lesson-ready/[topic]" options={{ animation: "none" }} />
         <Stack.Screen name="practice/[topic]" options={{ animation: "none" }} />
