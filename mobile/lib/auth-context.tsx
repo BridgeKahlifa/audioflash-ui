@@ -16,6 +16,7 @@ import {
   deleteAccount as apiDeleteAccount,
 } from "./api";
 import { captureHandledException, useAnalytics } from "./analytics";
+import { getBlockingStartupError } from "./startup-error";
 import { syncSettingsFromProfile } from "./storage";
 import { clearQueryCache, queryClient } from "./query-client";
 import { queryKeys } from "./query-keys";
@@ -315,8 +316,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // isLoading also requires isFetching, which can be false when the query is disabled —
   // using isPending ensures the splash stays up until we actually have profile data.
   const profileLoading = profileQuery.isPending;
-  const profileError = profileQuery.error
-    ? ((profileQuery.error as any)?.message as string | undefined) ??
+  const blockingProfileError = getBlockingStartupError([profileQuery]);
+  const profileError = blockingProfileError
+    ? ((blockingProfileError as any)?.message as string | undefined) ??
       "We couldn't load your profile. Some personalized features may be unavailable."
     : null;
 
