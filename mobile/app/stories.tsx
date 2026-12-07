@@ -1,0 +1,588 @@
+import { Ionicons } from "@expo/vector-icons";
+import { useQueryClient } from "@tanstack/react-query";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { LanguagePickerModal } from "../components/LanguagePickerModal";
+import { PlaybackSpeedSlider } from "../components/PlaybackSpeedSlider";
+import { useAnalytics } from "../lib/analytics";
+import { ensureSpeechVoiceAvailable, speakText, stopSpeaking } from "../lib/audio";
+import {
+  ApiError,
+  generateStoryQuiz,
+  isLimitReachedError,
+  type ApiStoryQuiz,
+} from "../lib/api";
+import { useAuth } from "../lib/auth-context";
+import { MAX_FREE_DIFFICULTY } from "../lib/entitlements";
+import { queryKeys, useEntitlements, useLanguages } from "../lib/queries";
+import { useAppTheme } from "../lib/theme-context";
+
+const TOPIC_POOL = [
+  "Ask a local how to get to the train station",
+  "Buy a train ticket to the next city",
+  "Find out which platform your train leaves from",
+  "Ask where to catch the airport shuttle",
+  "Tell a taxi driver the name of your hotel",
+  "Check into a hotel and ask about breakfast",
+  "Report a missing suitcase at the airport",
+  "Ask a hotel to store your luggage",
+  "Order a coffee and ask what is popular",
+  "Ask a waiter about a local dish",
+  "Ask whether a meal is spicy or has nuts",
+  "Find out where to buy a public transit card",
+  "Ask where the nearest restroom is",
+  "Ask someone for a nearby sightseeing recommendation",
+  "Find out what time a local shop closes",
+  "Ask a stranger to take your photo",
+  "Rent a bicycle and ask about the route",
+  "Introduce yourself to someone at a hostel",
+  "Chat with a seatmate about your trip",
+  "Make small talk about the weather",
+  "Ask someone where they are from",
+  "Talk about your hometown with a new friend",
+  "Ask a local what they like to do on weekends",
+  "Chat with another traveler over coffee",
+  "Talk about favorite foods with a new acquaintance",
+  "Make conversation before a walking tour",
+  "Ask someone about a local festival",
+  "Share your travel plans with a new friend",
+  "Ask a local about their favorite place in town",
+  "Chat with someone while waiting for a bus",
+];
+const DIFFICULTY_LEVELS = [1, 2, 3, 4, 5];
+
+let remainingTopicSuggestions: string[] = [];
+let previousTopicSuggestions: string[] = [];
+
+function shuffleTopics(topics: string[]) {
+  const shuffled = [...topics];
+  for (let index = shuffled.length - 1; index > 0; index--) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[index]];
+  }
+  return shuffled;
+}
+
+function getNextTopicSuggestions() {
+  if (remainingTopicSuggestions.length < 3) {
+    const previousTopics = new Set(previousTopicSuggestions);
+    remainingTopicSuggestions = shuffleTopics(
+      TOPIC_POOL.filter((suggestion) => !previousTopics.has(suggestion)),
+    );
+  }
+
+  const suggestions = remainingTopicSuggestions.splice(0, 3);
+  previousTopicSuggestions = suggestions;
+  return suggestions;
+}
+
+type GeneratedStory = {
+  quiz: ApiStoryQuiz;
+  languageName: string;
+  difficulty: number;
+};
+
+export default function Stories() {
+  const { session, profile, isDevAuth } = useAuth();
+  const posthog = useAnalytics();
+  const { fontFamily, matrixMode } = useAppTheme();
+  const queryClient = useQueryClient();
+  const userId = session?.user?.id ?? (isDevAuth ? "dev" : "");
+  const { data: languagesData = [], isPending: languagesLoading, error: languagesError } = useLanguages();
+  const { data: entitlements } = useEntitlements();
+  const languages = useMemo(
+    () => languagesData.filter((language) => !language.language.toLowerCase().includes("coming soon")),
+    [languagesData],
+  );
+
+  const [topic, setTopic] = useState("");
+  const [topicSuggestions, setTopicSuggestions] = useState<string[]>([]);
+  const [selectedLanguageId, setSelectedLanguageId] = useState<string | null>(
+    profile?.target_language_ids?.[0] ?? null,
+  );
+  const [difficultyLevel, setDifficultyLevel] = useState(1);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [showLanguagePicker, setShowLanguagePicker] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [audioError, setAudioError] = useState("");
+  const [generated, setGenerated] = useState<GeneratedStory | null>(null);
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [submitted, setSubmitted] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      setTopicSuggestions(getNextTopicSuggestions());
+    }, []),
+  );
+
+  const selectedLanguage = languages.find(
+    (language) => String(language.id) === selectedLanguageId,
+  );
+  const lockHighDifficulty = entitlements?.tier === "free";
+  const outOfGenerations =
+    !!entitlements &&
+    entitlements.ai_generations.limit !== null &&
+    entitlements.ai_generations.limit - entitlements.ai_generations.used <= 0;
+  const canGenerate =
+    topic.trim().length >= 2 &&
+    !!selectedLanguageId &&
+    !isGenerating &&
+    !outOfGenerations;
+  const score = generated
+    ? generated.quiz.questions.reduce(
+        (total, question, index) => total + Number(answers[index] === question.correct_choice_id),
+        0,
+      )
+    : 0;
+
+  useEffect(() => {
+    if (selectedLanguageId || languages.length === 0) return;
+    const preferred = languages.find(
+      (language) => String(language.id) === profile?.target_language_ids?.[0],
+    );
+    setSelectedLanguageId(String(preferred?.id ?? languages[0].id));
+  }, [languages, profile?.target_language_ids, selectedLanguageId]);
+
+  useEffect(() => () => stopSpeaking(), []);
+
+  async function handleGenerate() {
+    if (!canGenerate) return;
+    if (!isDevAuth && !session?.access_token) {
+      setErrorMessage("Please sign in before generating a story.");
+      return;
+    }
+    if (!selectedLanguage) {
+      setErrorMessage("Select a language before generating a story.");
+      return;
+    }
+
+    setIsGenerating(true);
+    setErrorMessage("");
+    setAudioError("");
+    posthog?.capture("story_generate_started", {
+      language: selectedLanguage.language,
+      difficulty: difficultyLevel,
+    });
+
+    try {
+      const quiz = await generateStoryQuiz(isDevAuth ? null : session?.access_token, {
+        language_id: String(selectedLanguage.id),
+        topic: topic.trim(),
+        difficulty_level: difficultyLevel,
+      });
+      setGenerated({
+        quiz,
+        languageName: selectedLanguage.language,
+        difficulty: difficultyLevel,
+      });
+      setAnswers({});
+      setSubmitted(false);
+      queryClient.invalidateQueries({ queryKey: queryKeys.entitlements(userId) });
+      posthog?.capture("story_generated", {
+        language: selectedLanguage.language,
+        difficulty: difficultyLevel,
+      });
+    } catch (error) {
+      console.error(error);
+      if (isLimitReachedError(error)) {
+        setErrorMessage(
+          error.data && typeof error.data === "object" && "detail" in error.data &&
+            error.data.detail && typeof error.data.detail === "object" &&
+            "message" in error.data.detail
+            ? String(error.data.detail.message)
+            : "You've reached the Free plan's AI generation limit. Upgrade to Pro for unlimited generations.",
+        );
+        queryClient.invalidateQueries({ queryKey: queryKeys.entitlements(userId) });
+      } else if (error instanceof ApiError && error.status === 429) {
+        setErrorMessage("You've hit the generation limit. Try again in an hour.");
+      } else if (error instanceof ApiError && error.status === 422) {
+        setErrorMessage("That prompt couldn't be used. Please try a different one.");
+      } else {
+        setErrorMessage("Couldn't generate a story. Please check your connection and try again.");
+      }
+      posthog?.capture("story_generate_failed", {
+        language: selectedLanguage.language,
+        status: error instanceof ApiError ? error.status : null,
+      });
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  function handlePlayStory() {
+    if (!generated) return;
+    setAudioError("");
+    void speakText(generated.quiz.story, generated.languageName, playbackSpeed).catch((error: unknown) => {
+      console.error(error);
+      setAudioError("Couldn't play the story. Please check that a voice is installed for this language.");
+    });
+  }
+
+  function handleSubmitAnswers() {
+    if (!generated || generated.quiz.questions.some((_, index) => !answers[index])) return;
+    setSubmitted(true);
+    posthog?.capture("story_quiz_submitted", {
+      language: generated.languageName,
+      difficulty: generated.difficulty,
+      score,
+    });
+  }
+
+  function handleStartOver() {
+    stopSpeaking();
+    setGenerated(null);
+    setAnswers({});
+    setSubmitted(false);
+    setErrorMessage("");
+    setAudioError("");
+  }
+
+  function handleBack() {
+    stopSpeaking();
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)");
+  }
+
+  const backButtonPalette = matrixMode
+    ? { background: "#202020", icon: "#ff8c42" }
+    : { background: "#FBE7DE", icon: "#1A1A1A" };
+
+  return (
+    <SafeAreaView edges={["top", "left", "right"]} className="flex-1 bg-background">
+      <KeyboardAvoidingView
+        className="flex-1"
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <View className="flex-1 max-w-md w-full mx-auto">
+          <View className="px-6 pt-6 pb-3 flex-row items-center gap-3">
+            <Pressable
+              onPress={handleBack}
+              className="w-10 h-10 items-center justify-center rounded-full"
+              style={{ backgroundColor: backButtonPalette.background }}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+            >
+              <Ionicons name="chevron-back" size={22} color={backButtonPalette.icon} />
+            </Pressable>
+            <View className="flex-1">
+              <Text className="text-2xl font-semibold text-foreground" style={{ fontFamily }}>
+                {generated ? "Story Practice" : "Stories"}
+              </Text>
+              <Text className="text-muted text-sm mt-0.5" style={{ fontFamily }}>
+                Listen to a short scene, then answer three questions
+              </Text>
+            </View>
+          </View>
+
+          <ScrollView
+            className="flex-1 px-6"
+            contentContainerStyle={{ paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {!generated ? (
+              <View className="gap-5 pt-3">
+                <View>
+                  <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
+                    Your scenario
+                  </Text>
+                  <TextInput
+                    value={topic}
+                    onChangeText={setTopic}
+                    placeholder="What should the speaker talk about?"
+                    placeholderTextColor="#A0A0A0"
+                    multiline
+                    maxLength={150}
+                    textAlignVertical="top"
+                    className="min-h-28 rounded-2xl bg-card border border-border px-4 py-3 text-foreground"
+                    style={{ fontSize: 16, fontFamily }}
+                    accessibilityLabel="Story scenario prompt"
+                  />
+                  <Text className="text-muted text-xs mt-1.5" style={{ fontFamily }}>
+                    One speaker · about 20 seconds maximum
+                  </Text>
+                  <View className="flex-row flex-wrap gap-2 mt-3">
+                    {topicSuggestions.map((suggestion) => (
+                      <Pressable
+                        key={suggestion}
+                        onPress={() => setTopic(suggestion)}
+                        className="rounded-full bg-secondary px-3 py-2"
+                      >
+                        <Text className="text-foreground text-xs" style={{ fontFamily }}>
+                          {suggestion}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+
+                <View>
+                  <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
+                    Language
+                  </Text>
+                  <Pressable
+                    onPress={() => setShowLanguagePicker(true)}
+                    disabled={languagesLoading || languages.length === 0}
+                    className="flex-row items-center justify-between rounded-2xl bg-card border border-border px-4 py-4"
+                  >
+                    <Text className="text-foreground" style={{ fontFamily }}>
+                      {languagesLoading
+                        ? "Loading languages…"
+                        : selectedLanguage?.language ?? "Select a language"}
+                    </Text>
+                    <Ionicons name="chevron-down" size={18} color="#A0A0A0" />
+                  </Pressable>
+                  {languagesError ? (
+                    <Text className="text-red-500 text-sm mt-2" style={{ fontFamily }}>
+                      Couldn't load languages. Please try again later.
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View>
+                  <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
+                    Difficulty
+                  </Text>
+                  <View className="flex-row gap-2">
+                    {DIFFICULTY_LEVELS.map((level) => {
+                      const locked = lockHighDifficulty && level > MAX_FREE_DIFFICULTY;
+                      const selected = difficultyLevel === level;
+                      return (
+                        <Pressable
+                          key={level}
+                          onPress={() => !locked && setDifficultyLevel(level)}
+                          disabled={locked}
+                          className={`flex-1 items-center rounded-xl border py-3 ${
+                            selected ? "bg-primary border-primary" : "bg-card border-border"
+                          } ${locked ? "opacity-40" : ""}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Difficulty ${level}${locked ? ", Pro plan required" : ""}`}
+                          accessibilityState={{ selected, disabled: locked }}
+                        >
+                          <Text
+                            className={selected ? "text-primary-foreground font-semibold" : "text-foreground"}
+                            style={{ fontFamily }}
+                          >
+                            {level}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  {lockHighDifficulty ? (
+                    <Text className="text-muted text-xs mt-2" style={{ fontFamily }}>
+                      Levels 3–5 require Pro.
+                    </Text>
+                  ) : null}
+                </View>
+
+                {outOfGenerations ? (
+                  <Text className="text-primary text-sm" style={{ fontFamily }}>
+                    You've reached your monthly AI generation limit.
+                  </Text>
+                ) : null}
+                {errorMessage ? (
+                  <Text className="text-red-500 text-sm" style={{ fontFamily }}>
+                    {errorMessage}
+                  </Text>
+                ) : null}
+
+                <Pressable
+                  onPress={() => void handleGenerate()}
+                  disabled={!canGenerate}
+                  className={`flex-row items-center justify-center gap-2 rounded-2xl py-4 ${
+                    canGenerate ? "bg-primary" : "bg-primary opacity-50"
+                  }`}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !canGenerate }}
+                >
+                  {isGenerating ? <ActivityIndicator color="#FFFFFF" /> : <Ionicons name="sparkles" size={18} color="#FFFFFF" />}
+                  <Text className="text-primary-foreground font-semibold" style={{ fontFamily }}>
+                    {isGenerating ? "Creating your story…" : "Generate Story"}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View className="gap-5 pt-2">
+                <View className="rounded-2xl bg-card border border-border p-4">
+                  <View className="flex-row items-center gap-2 mb-2">
+                    <Ionicons name="headset" size={18} color="#FF6B4A" />
+                    <Text className="text-foreground font-semibold" style={{ fontFamily }}>
+                      Listen first
+                    </Text>
+                  </View>
+                  <Text className="text-muted text-sm mb-4" style={{ fontFamily }}>
+                    {generated.languageName} · Level {generated.difficulty}
+                  </Text>
+                  <Pressable
+                    onPress={handlePlayStory}
+                    className="flex-row items-center justify-center gap-2 rounded-xl bg-primary py-3"
+                    accessibilityRole="button"
+                    accessibilityLabel="Play story audio"
+                  >
+                    <Ionicons name="volume-high" size={20} color="#FFFFFF" />
+                    <Text className="text-primary-foreground font-semibold" style={{ fontFamily }}>
+                      Play story
+                    </Text>
+                  </Pressable>
+                  <PlaybackSpeedSlider
+                    value={playbackSpeed}
+                    onValueChange={setPlaybackSpeed}
+                    fontFamily={fontFamily}
+                    primaryColor={matrixMode ? "#ff6b4a" : "#E86A4A"}
+                    mutedColor={matrixMode ? "#c9714d" : "#8B6E66"}
+                    matrixMode={matrixMode}
+                  />
+                  {audioError ? (
+                    <Text className="text-red-500 text-sm mt-2" style={{ fontFamily }}>
+                      {audioError}
+                    </Text>
+                  ) : null}
+                  {!submitted ? (
+                    <Text className="text-muted text-xs text-center mt-3" style={{ fontFamily }}>
+                      The transcript, pinyin, and English translation appear after you check your answers.
+                    </Text>
+                  ) : null}
+                </View>
+
+                {submitted ? (
+                  <View className="rounded-2xl bg-accent border border-primary/30 p-4">
+                    <Text className="text-foreground font-semibold text-lg" style={{ fontFamily }}>
+                      Your score: {score}/{generated.quiz.questions.length}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {generated.quiz.questions.map((question, questionIndex) => (
+                  <View key={`${questionIndex}-${question.question}`} className="rounded-2xl bg-card border border-border p-4">
+                    <Text className="text-muted text-xs font-semibold uppercase tracking-wide mb-2" style={{ fontFamily }}>
+                      Question {questionIndex + 1}
+                    </Text>
+                    <Text className="text-foreground font-semibold mb-3" style={{ fontFamily }}>
+                      {question.question}
+                    </Text>
+                    <View className="gap-2">
+                      {question.choices.map((choice) => {
+                        const selected = answers[questionIndex] === choice.id;
+                        const correct = submitted && choice.id === question.correct_choice_id;
+                        const incorrect = submitted && selected && !correct;
+                        return (
+                          <Pressable
+                            key={choice.id}
+                            onPress={() => {
+                              if (submitted) return;
+                              setAnswers((current) => ({ ...current, [questionIndex]: choice.id }));
+                            }}
+                            disabled={submitted}
+                            className={`flex-row items-center gap-3 rounded-xl border px-3 py-3 ${
+                              selected && !submitted ? "bg-accent border-primary" : "bg-background border-border"
+                            }`}
+                            style={
+                              correct
+                                ? { borderColor: "#22C55E", backgroundColor: matrixMode ? "#102018" : "#F0FDF4" }
+                                : incorrect
+                                  ? { borderColor: "#EF4444", backgroundColor: matrixMode ? "#251313" : "#FEF2F2" }
+                                  : undefined
+                            }
+                            accessibilityRole="button"
+                            accessibilityState={{ selected, disabled: submitted }}
+                          >
+                            <View className="w-7 h-7 rounded-full border border-border items-center justify-center">
+                              <Text className="text-foreground text-xs font-semibold" style={{ fontFamily }}>
+                                {choice.id}
+                              </Text>
+                            </View>
+                            <Text className="text-foreground flex-1" style={{ fontFamily }}>
+                              {choice.text}
+                            </Text>
+                            {correct ? <Ionicons name="checkmark-circle" size={20} color="#22C55E" /> : null}
+                            {incorrect ? <Ionicons name="close-circle" size={20} color="#EF4444" /> : null}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ))}
+
+                {submitted ? (
+                  <>
+                    <View className="rounded-2xl bg-card border border-border p-4">
+                      <Text className="text-foreground font-semibold mb-2" style={{ fontFamily }}>
+                        Story transcript
+                      </Text>
+                      <Text className="text-foreground text-lg leading-7" style={{ fontFamily }}>
+                        {generated.quiz.story}
+                      </Text>
+                      {generated.quiz.story_pinyin ? (
+                        <Text className="text-muted text-sm leading-6 mt-3" style={{ fontFamily }}>
+                          {generated.quiz.story_pinyin}
+                        </Text>
+                      ) : null}
+                      {generated.quiz.story_translation ? (
+                        <View className="mt-4 border-t border-border pt-3">
+                          <Text className="text-muted text-xs font-semibold uppercase tracking-wide" style={{ fontFamily }}>
+                            English translation
+                          </Text>
+                          <Text className="text-foreground text-base leading-6 mt-1" style={{ fontFamily }}>
+                            {generated.quiz.story_translation}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Pressable onPress={handleStartOver} className="rounded-2xl border border-primary py-4 items-center">
+                      <Text className="text-primary font-semibold" style={{ fontFamily }}>
+                        Make another story
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <Pressable
+                    onPress={handleSubmitAnswers}
+                    disabled={generated.quiz.questions.some((_, index) => !answers[index])}
+                    className={`rounded-2xl py-4 items-center ${
+                      generated.quiz.questions.every((_, index) => !!answers[index])
+                        ? "bg-primary"
+                        : "bg-primary opacity-50"
+                    }`}
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      disabled: generated.quiz.questions.some((_, index) => !answers[index]),
+                    }}
+                  >
+                    <Text className="text-primary-foreground font-semibold" style={{ fontFamily }}>
+                      Check answers
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+
+      <LanguagePickerModal
+        visible={showLanguagePicker}
+        languages={languages}
+        selectedIds={selectedLanguageId ? [selectedLanguageId] : []}
+        onToggle={(id) => {
+          setSelectedLanguageId(id);
+          const language = languages.find((item) => String(item.id) === id);
+          if (language) void ensureSpeechVoiceAvailable(language.language);
+        }}
+        onClose={() => setShowLanguagePicker(false)}
+      />
+    </SafeAreaView>
+  );
+}

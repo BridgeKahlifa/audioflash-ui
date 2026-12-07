@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, type ElementRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   View,
   Text,
@@ -6,7 +6,6 @@ import {
   PanResponder,
   Animated,
   ScrollView,
-  LayoutChangeEvent,
   Platform,
   Alert,
   BackHandler,
@@ -22,6 +21,7 @@ import { fetchLanguages, fetchLessonSession, fetchLessonSessionFlashcards } from
 import { useAnalytics } from "../../lib/analytics";
 import { useSessionManager } from "../../lib/use-session-manager";
 import { MatrixRainOverlay } from "../../components/MatrixRainOverlay";
+import { PlaybackSpeedSlider } from "../../components/PlaybackSpeedSlider";
 import { useAppTheme } from "../../lib/theme-context";
 import {
   DEFAULT_FLASHCARD_DISPLAY_MODE,
@@ -140,7 +140,6 @@ export default function FlashcardPractice() {
   const [selectedConfidence, setSelectedConfidence] = useState<number | null>(null);
   const [audioPlayCount, setAudioPlayCount] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
-  const [sliderWidth, setSliderWidth] = useState(0);
   const [resolvedActivityId, setResolvedActivityId] = useState<string | null>(activityId ?? null);
   const [resolvedDifficulty, setResolvedDifficulty] = useState<number | null>(
     difficulty != null ? Number(difficulty) : null,
@@ -150,9 +149,6 @@ export default function FlashcardPractice() {
   const shownAtRef = useRef(Date.now());
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionStartedAt = useRef(Date.now());
-  const sliderRef = useRef<ElementRef<typeof View>>(null);
-  const sliderPageXRef = useRef(0);
-  const sliderMeasuredWidthRef = useRef(0);
   const translateX = useRef(new Animated.Value(0)).current;
   // True while the playback-speed slider is being dragged, so the card's
   // swipe-back capture doesn't hijack a horizontal slider drag.
@@ -376,76 +372,6 @@ export default function FlashcardPractice() {
   const shouldShowAnswerActions = canRevealAnswer && showAnswer;
   const showMatrixRain = matrixMode && displayModeResolved && cards.length > 0;
   const cardRenderKey = `${currentIndex}-${String(currentCard?.dbId ?? currentCard?.id ?? "card")}-${showAnswer ? "answer" : "prompt"}`;
-
-  // ── Playback speed slider ──────────────────────────────────────────────────
-  const minPlaybackSpeed = 0.5;
-  const maxPlaybackSpeed = 1.0;
-  const sliderThumbSize = 28;
-  const sliderTrackHeight = 3;
-  const sliderUsableWidth = Math.max(sliderWidth - sliderThumbSize, 0);
-  const sliderPosition =
-    sliderUsableWidth > 0
-      ? ((playbackSpeed - minPlaybackSpeed) / (maxPlaybackSpeed - minPlaybackSpeed)) * sliderUsableWidth
-      : 0;
-
-  function updatePlaybackSpeedFromPosition(position: number, usableWidth: number) {
-    if (usableWidth <= 0) return;
-    const clampedPosition = Math.min(usableWidth, Math.max(0, position));
-    const ratio = clampedPosition / usableWidth;
-    const rawValue = minPlaybackSpeed + ratio * (maxPlaybackSpeed - minPlaybackSpeed);
-    setPlaybackSpeed(rawValue);
-  }
-
-  function updatePlaybackSpeedFromPageX(
-    pageX: number,
-    measuredPageX = sliderPageXRef.current,
-    measuredWidth = sliderMeasuredWidthRef.current,
-  ) {
-    const usableWidth = Math.max(measuredWidth - sliderThumbSize, 0);
-    updatePlaybackSpeedFromPosition(pageX - measuredPageX - sliderThumbSize / 2, usableWidth);
-  }
-
-  function measureSlider(pageX?: number) {
-    sliderRef.current?.measureInWindow((x, _y, width) => {
-      sliderPageXRef.current = x;
-      sliderMeasuredWidthRef.current = width;
-      if (width > 0) setSliderWidth(width);
-      if (typeof pageX === "number") {
-        updatePlaybackSpeedFromPageX(pageX, x, width);
-      }
-    });
-  }
-
-  function handleSliderLayout(event: LayoutChangeEvent) {
-    const width = event.nativeEvent.layout.width;
-    sliderMeasuredWidthRef.current = width;
-    setSliderWidth(width);
-    requestAnimationFrame(() => measureSlider());
-  }
-
-  // ── Slider gestures ────────────────────────────────────────────────────────
-  const sliderPanResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (event, gestureState) => {
-        sliderActiveRef.current = true;
-        const pageX = event.nativeEvent.pageX || gestureState.x0;
-        measureSlider(pageX);
-        updatePlaybackSpeedFromPageX(pageX);
-      },
-      onPanResponderMove: (_, gestureState) => {
-        updatePlaybackSpeedFromPageX(gestureState.moveX);
-      },
-      onPanResponderRelease: () => {
-        sliderActiveRef.current = false;
-      },
-      onPanResponderTerminate: () => {
-        sliderActiveRef.current = false;
-      },
-    })
-  ).current;
 
   // A rightward drag is the "go back a card" gesture. Only positive dx counts,
   // so a forward (leftward) swipe never advances the deck — you move forward
@@ -770,45 +696,17 @@ export default function FlashcardPractice() {
                     <Ionicons name="volume-high" size={36} color={palette.primaryForeground} />
                   </Pressable>
 
-                  <View className="mt-4 w-full px-3">
-                    <View className="mb-1 flex-row items-center justify-between">
-                      <Text className="text-sm text-muted" style={{ color: palette.muted, fontFamily: palette.fontFamily }}>Slow</Text>
-                      <Text className="text-sm font-semibold text-primary" style={{ color: palette.primary, fontFamily: palette.fontFamily }}>
-                        {playbackSpeed.toFixed(1)}x
-                      </Text>
-                      <Text className="text-sm text-muted" style={{ color: palette.muted, fontFamily: palette.fontFamily }}>Normal</Text>
-                    </View>
-                    <View
-                      ref={sliderRef}
-                      onLayout={handleSliderLayout}
-                      className="justify-center"
-                      style={{ height: sliderThumbSize }}
-                      {...sliderPanResponder.panHandlers}
-                    >
-                      <View
-                        className="rounded-full bg-primary"
-                        style={{
-                          height: sliderTrackHeight,
-                          marginHorizontal: sliderThumbSize / 2,
-                          backgroundColor: palette.primary,
-                        }}
-                      />
-                      <View
-                        className="absolute rounded-full bg-primary"
-                        style={{
-                          width: sliderThumbSize,
-                          height: sliderThumbSize,
-                          left: sliderPosition,
-                          backgroundColor: palette.primary,
-                          shadowColor: palette.primary,
-                          shadowOffset: { width: 0, height: 4 },
-                          shadowOpacity: matrixMode ? 0.45 : 0.25,
-                          shadowRadius: matrixMode ? 14 : 8,
-                          elevation: matrixMode ? 7 : 4,
-                        }}
-                      />
-                    </View>
-                  </View>
+                  <PlaybackSpeedSlider
+                    value={playbackSpeed}
+                    onValueChange={setPlaybackSpeed}
+                    fontFamily={palette.fontFamily}
+                    primaryColor={palette.primary}
+                    mutedColor={palette.muted}
+                    matrixMode={matrixMode}
+                    onInteractionChange={(active) => {
+                      sliderActiveRef.current = active;
+                    }}
+                  />
                 </>
               )
             ) : null}
