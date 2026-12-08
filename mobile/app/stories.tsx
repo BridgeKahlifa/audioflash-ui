@@ -1,9 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -17,7 +18,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { LanguagePickerModal } from "../components/LanguagePickerModal";
 import { PlaybackSpeedSlider } from "../components/PlaybackSpeedSlider";
 import { useAnalytics } from "../lib/analytics";
-import { ensureSpeechVoiceAvailable, isSpeechPlaying, pauseSpeaking, speakText, stopSpeaking } from "../lib/audio";
+import { ensureSpeechVoiceAvailable, isSpeechPlaying, pauseSpeaking, resumeSpeaking, speakText, stopSpeaking } from "../lib/audio";
 import {
   ApiError,
   generateStoryQuiz,
@@ -26,6 +27,7 @@ import {
   type ApiStoryQuiz,
   type ApiStoryQuizChoice,
   type ApiStoryDeckCardUse,
+  type StoryListeningMetrics,
 } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 import { MAX_FREE_DIFFICULTY } from "../lib/entitlements";
@@ -152,6 +154,17 @@ export default function Stories() {
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [revealedChoice, setRevealedChoice] = useState<{ choice: ApiStoryQuizChoice; correct: boolean } | null>(null);
   const [storyPlaying, setStoryPlaying] = useState(false);
+  const [startedStory, setStartedStory] = useState<GeneratedStory | null>(null);
+  const [unlockedStory, setUnlockedStory] = useState<GeneratedStory | null>(null);
+  const [questionsOpen, setQuestionsOpen] = useState(false);
+  const [questionsSeen, setQuestionsSeen] = useState(false);
+  const [scoringGuideOpen, setScoringGuideOpen] = useState(false);
+  const [isForeground, setIsForeground] = useState(AppState.currentState === "active");
+  const [listeningScore, setListeningScore] = useState<number | null>(null);
+  const playback = useRef({ count: 0, totalMs: 0, slowedMs: 0, startedAt: null as number | null, rate: 1, paused: false });
+  const answerClock = useRef({ elapsedMs: 0, startedAt: null as number | null });
+  const submittedMetrics = useRef<StoryListeningMetrics | null>(null);
+  const questionsUnlocked = generated !== null && unlockedStory === generated;
 
   useFocusEffect(
     useCallback(() => {
@@ -174,12 +187,7 @@ export default function Stories() {
     !!selectedLanguageId &&
     !isGenerating &&
     !outOfGenerations;
-  const score = generated
-    ? generated.quiz.questions.reduce(
-        (total, question, index) => total + Number(answers[index] === question.correct_choice_id),
-        0,
-      )
-    : 0;
+
 
   useEffect(() => {
     if (selectedLanguageId || languages.length === 0) return;
@@ -192,11 +200,37 @@ export default function Stories() {
   useEffect(() => () => stopSpeaking(), []);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => setIsForeground(state === "active"));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!questionsSeen || storyPlaying || !isForeground || submitted) return;
+    const clock = answerClock.current;
+    clock.startedAt = performance.now();
+    return () => {
+      if (clock.startedAt === null) return;
+      clock.elapsedMs += performance.now() - clock.startedAt;
+      clock.startedAt = null;
+    };
+  }, [questionsSeen, storyPlaying, isForeground, submitted]);
+
+  useEffect(() => {
+    if (!generated || startedStory !== generated) return;
+    const timer = setTimeout(() => setUnlockedStory(generated), 4000);
+    return () => clearTimeout(timer);
+  }, [generated, startedStory]);
+
+  useEffect(() => {
     if (!storyPlaying) return;
     let cancelled = false;
+    const requestedAt = performance.now();
     const interval = setInterval(() => {
       void isSpeechPlaying().then((speaking) => {
-        if (!cancelled && !speaking) setStoryPlaying(false);
+        if (!cancelled && !speaking && (playback.current.startedAt !== null || performance.now() - requestedAt >= 5000)) {
+          finishPlaybackSegment();
+          setStoryPlaying(false);
+        }
       });
     }, 400);
     return () => {
@@ -259,6 +293,8 @@ export default function Stories() {
         queryClient.invalidateQueries({ queryKey: queryKeys.entitlements(userId) });
       } else if (error instanceof ApiError && error.status === 429) {
         setErrorMessage("You've hit the generation limit. Try again in an hour.");
+      } else if (error instanceof ApiError && error.status === 502) {
+        setErrorMessage("Error with AI provider. Please try your request again.");
       } else if (error instanceof ApiError && error.status === 422) {
         setErrorMessage("That prompt couldn't be used. Please try a different one.");
       } else {
@@ -273,48 +309,95 @@ export default function Stories() {
     }
   }
 
+  function finishPlaybackSegment() {
+    const sample = playback.current;
+    if (sample.startedAt === null) return;
+    const durationMs = (performance.now() - sample.startedAt) * sample.rate;
+    sample.totalMs += durationMs;
+    sample.slowedMs += durationMs * Math.min(1, Math.max(0, (1 - sample.rate) / 0.5));
+    sample.startedAt = null;
+  }
+
   function handlePlayStory() {
     if (!generated) return;
     setAudioError("");
     setStoryPlaying(true);
-    void speakText(generated.quiz.story, generated.languageName, playbackSpeed).catch((error: unknown) => {
+    const sample = playback.current;
+
+    function handleAudioError(error: unknown) {
       console.error(error);
+      finishPlaybackSegment();
       setStoryPlaying(false);
       setAudioError("Couldn't play the story. Please check that a voice is installed for this language.");
-    });
+    }
+
+    if (sample.paused) {
+      sample.paused = false;
+      void resumeSpeaking().then(() => {
+        if (playback.current === sample) sample.startedAt = performance.now();
+      }).catch(handleAudioError);
+      return;
+    }
+
+    void speakText(generated.quiz.story, generated.languageName, playbackSpeed, () => {
+      if (playback.current !== sample || sample.startedAt !== null) return;
+      sample.count += 1;
+      sample.rate = playbackSpeed;
+      sample.startedAt = performance.now();
+      setStartedStory(generated);
+    }).catch(handleAudioError);
   }
 
   function handlePauseStory() {
+    const sample = playback.current;
+    sample.paused = Platform.OS !== "android" && sample.startedAt !== null;
+    finishPlaybackSegment();
     pauseSpeaking();
     setStoryPlaying(false);
   }
 
   async function saveStoryResult(story: GeneratedStory, selectedAnswers: Record<number, string>) {
+    const metrics = submittedMetrics.current;
     setSaveStatus("saving");
     try {
-      await submitStoryQuizResult(isDevAuth ? null : session?.access_token, {
+      const result = await submitStoryQuizResult(isDevAuth ? null : session?.access_token, {
         language_id: story.languageId,
         topic: story.topic,
         difficulty_level: story.difficulty,
         questions: story.quiz.questions,
         answers: story.quiz.questions.map((_, index) => selectedAnswers[index] as ApiStoryQuizChoice["id"]),
+        listening: metrics ?? undefined,
       });
-      setSaveStatus("saved");
+      if (submittedMetrics.current === metrics) {
+        setListeningScore(result.score_percent);
+        setSaveStatus("saved");
+      }
       await queryClient.invalidateQueries({ queryKey: queryKeys.storyResults(userId) });
     } catch (error) {
       console.error("Could not save story result", error);
-      setSaveStatus("error");
+      if (submittedMetrics.current === metrics) setSaveStatus("error");
     }
   }
 
   function handleSubmitAnswers() {
     if (!generated || generated.quiz.questions.some((_, index) => !answers[index])) return;
+    finishPlaybackSegment();
+    stopSpeaking();
+    setStoryPlaying(false);
+    const sample = playback.current;
+    const clock = answerClock.current;
+    const answerMs = clock.elapsedMs + (clock.startedAt === null ? 0 : performance.now() - clock.startedAt);
+    submittedMetrics.current = {
+      playback_count: sample.count,
+      slowdown_fraction: sample.totalMs ? Math.min(1, sample.slowedMs / sample.totalMs) : 0,
+      answer_seconds: answerMs / 1000,
+    };
     setSubmitted(true);
     void saveStoryResult(generated, answers);
     posthog?.capture("story_quiz_submitted", {
       language: generated.languageName,
       difficulty: generated.difficulty,
-      score,
+      ...submittedMetrics.current,
     });
   }
 
@@ -323,6 +406,14 @@ export default function Stories() {
     setRevealedChoice(null);
     setStoryPlaying(false);
     setGenerated(null);
+    setStartedStory(null);
+    setUnlockedStory(null);
+    setQuestionsOpen(false);
+    setQuestionsSeen(false);
+    setListeningScore(null);
+    playback.current = { count: 0, totalMs: 0, slowedMs: 0, startedAt: null, rate: 1, paused: false };
+    answerClock.current = { elapsedMs: 0, startedAt: null };
+    submittedMetrics.current = null;
     setAnswers({});
     setSubmitted(false);
     setSaveStatus("idle");
@@ -533,6 +624,38 @@ export default function Stories() {
                   <Text className="text-muted text-sm mb-4" style={{ fontFamily }}>
                     {generated.languageName} · Level {generated.difficulty}
                   </Text>
+                  <View className="mb-4">
+                    <Pressable
+                      onPress={() => setScoringGuideOpen((open) => !open)}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: scoringGuideOpen }}
+                      className="flex-row items-center gap-2 self-start py-2"
+                    >
+                      <Text className="text-primary text-sm font-semibold" style={{ fontFamily }}>
+                        How scoring works
+                      </Text>
+                      <Ionicons name={scoringGuideOpen ? "chevron-up" : "chevron-down"} size={16} color="#8B6E66" />
+                    </Pressable>
+                    {scoringGuideOpen ? (
+                      <View className="gap-2 pt-1">
+                        <Text className="text-foreground text-sm" style={{ fontFamily }}>
+                          Correct answers set your score range. With three questions, getting all three right earns 80 to 100.
+                          Two correct answers earn at most 67.
+                        </Text>
+                        <Text className="text-foreground text-sm" style={{ fontFamily }}>
+                          Playback speed is worth up to 8 points. At 1× you get full credit. Slower sections cost more the
+                          longer and slower you listen.
+                        </Text>
+                        <Text className="text-foreground text-sm" style={{ fontFamily }}>
+                          One play earns all 7 playback points. Each time you start the story again, you lose up to 4 of those points.
+                        </Text>
+                        <Text className="text-foreground text-sm" style={{ fontFamily }}>
+                          Answer within 20 seconds for all 5 time points. Credit tapers to zero at 60 seconds.
+                          Timing starts when you first open the questions and pauses during playback or when the app is in the background.
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Pressable
                     onPress={storyPlaying ? handlePauseStory : handlePlayStory}
                     className="flex-row items-center justify-center gap-2 rounded-xl bg-primary py-3"
@@ -567,7 +690,7 @@ export default function Stories() {
                 {submitted ? (
                   <View className="rounded-2xl bg-accent border border-primary/30 p-4">
                     <Text className="text-foreground font-semibold text-lg" style={{ fontFamily }}>
-                      Your score: {score}/{generated.quiz.questions.length}
+                      Listening score{listeningScore === null ? "" : `: ${listeningScore}/100`}
                     </Text>
                     {saveStatus === "saving" ? <Text className="text-muted text-xs mt-1" style={{ fontFamily }}>Saving score…</Text> : null}
                     {saveStatus === "error" ? (
@@ -578,7 +701,34 @@ export default function Stories() {
                   </View>
                 ) : null}
 
-                {generated.quiz.questions.map((question, questionIndex) => (
+                <Pressable
+                  onPress={() => {
+                    setQuestionsSeen(true);
+                    setQuestionsOpen((open) => !open);
+                  }}
+                  disabled={!questionsUnlocked}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !questionsUnlocked, expanded: questionsOpen }}
+                  className="flex-row items-center justify-between gap-3 rounded-2xl bg-card border border-border p-4"
+                >
+                  <View className="flex-1">
+                    <Text className="text-foreground font-semibold" style={{ fontFamily }}>
+                      Questions
+                    </Text>
+                    {!questionsUnlocked ? (
+                      <Text className="text-muted text-xs mt-1" style={{ fontFamily }}>
+                        Play the story to unlock the questions after four seconds.
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Ionicons
+                    name={!questionsUnlocked ? "lock-closed-outline" : questionsOpen ? "chevron-up" : "chevron-down"}
+                    size={18}
+                    color="#8B6E66"
+                  />
+                </Pressable>
+
+                {questionsOpen && generated.quiz.questions.map((question, questionIndex) => (
                   <View key={`${questionIndex}-${question.question}`} className="rounded-2xl bg-card border border-border p-4">
                     <Text className="text-muted text-xs font-semibold uppercase tracking-wide mb-2" style={{ fontFamily }}>
                       Question {questionIndex + 1}
@@ -679,7 +829,7 @@ export default function Stories() {
                       </Text>
                     </Pressable>
                   </>
-                ) : (
+                ) : questionsOpen ? (
                   <Pressable
                     onPress={handleSubmitAnswers}
                     disabled={generated.quiz.questions.some((_, index) => !answers[index])}
@@ -697,7 +847,7 @@ export default function Stories() {
                       Check answers
                     </Text>
                   </Pressable>
-                )}
+                ) : null}
               </View>
             )}
           </ScrollView>
