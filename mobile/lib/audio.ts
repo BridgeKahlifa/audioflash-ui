@@ -189,8 +189,13 @@ export async function ensureSpeechVoiceAvailable(language: string): Promise<bool
 
 let webSpeakTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function speakText(text: string, language: string, rate = 1.0): Promise<void> {
-  return speakTextAttempt(text, language, rate, false);
+export function speakText(
+  text: string,
+  language: string,
+  rate = 1.0,
+  onStart?: () => void,
+): Promise<void> {
+  return speakTextAttempt(text, language, rate, false, onStart);
 }
 
 async function speakTextAttempt(
@@ -198,6 +203,7 @@ async function speakTextAttempt(
   language: string,
   rate: number,
   isRetry: boolean,
+  onStart?: () => void,
 ): Promise<void> {
   let bcp47: string;
   try {
@@ -216,7 +222,7 @@ async function speakTextAttempt(
     Speech.stop();
     webSpeakTimer = setTimeout(() => {
       webSpeakTimer = null;
-      Speech.speak(text, { language: bcp47, rate, pitch: 1.0 });
+      Speech.speak(text, { language: bcp47, rate, pitch: 1.0, onStart });
     }, 100);
   } else {
     const androidRequestId = Platform.OS === "android" ? ++androidSpeechRequestId : 0;
@@ -297,7 +303,7 @@ async function speakTextAttempt(
           will_retry: willRetry,
         });
         if (willRetry) {
-          void speakTextAttempt(text, language, rate, true).catch(() => {});
+          void speakTextAttempt(text, language, rate, true, onStart).catch(() => {});
         } else if (androidGeneration === androidSpeechGeneration) {
           missingVoiceHandler?.({ language, locale: bcp47, reason: "playback_failed" });
         }
@@ -320,6 +326,7 @@ async function speakTextAttempt(
         onStart: () => {
           started = true;
           clearSpeechStartTimer();
+          onStart?.();
           if (Platform.OS === "android") {
             captureGlobalEvent("audio_android_speech_started", {
               language,
@@ -394,7 +401,7 @@ async function speakTextAttempt(
               will_retry: willRetry,
             });
             if (willRetry) {
-              void speakTextAttempt(text, language, rate, true).catch(() => {});
+              void speakTextAttempt(text, language, rate, true, onStart).catch(() => {});
             } else if (!started) {
               missingVoiceHandler?.({ language, locale: bcp47, reason: "playback_failed" });
             }

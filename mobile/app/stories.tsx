@@ -152,6 +152,10 @@ export default function Stories() {
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [revealedChoice, setRevealedChoice] = useState<{ choice: ApiStoryQuizChoice; correct: boolean } | null>(null);
   const [storyPlaying, setStoryPlaying] = useState(false);
+  const [startedStory, setStartedStory] = useState<GeneratedStory | null>(null);
+  const [unlockedStory, setUnlockedStory] = useState<GeneratedStory | null>(null);
+  const [questionsOpen, setQuestionsOpen] = useState(false);
+  const questionsUnlocked = generated !== null && unlockedStory === generated;
 
   useFocusEffect(
     useCallback(() => {
@@ -190,6 +194,12 @@ export default function Stories() {
   }, [languages, profile?.target_language_ids, selectedLanguageId]);
 
   useEffect(() => () => stopSpeaking(), []);
+
+  useEffect(() => {
+    if (!generated || startedStory !== generated) return;
+    const timer = setTimeout(() => setUnlockedStory(generated), 4000);
+    return () => clearTimeout(timer);
+  }, [generated, startedStory]);
 
   useEffect(() => {
     if (!storyPlaying) return;
@@ -279,7 +289,9 @@ export default function Stories() {
     if (!generated) return;
     setAudioError("");
     setStoryPlaying(true);
-    void speakText(generated.quiz.story, generated.languageName, playbackSpeed).catch((error: unknown) => {
+    void speakText(generated.quiz.story, generated.languageName, playbackSpeed, () => {
+      setStartedStory(generated);
+    }).catch((error: unknown) => {
       console.error(error);
       setStoryPlaying(false);
       setAudioError("Couldn't play the story. Please check that a voice is installed for this language.");
@@ -325,6 +337,9 @@ export default function Stories() {
     setRevealedChoice(null);
     setStoryPlaying(false);
     setGenerated(null);
+    setStartedStory(null);
+    setUnlockedStory(null);
+    setQuestionsOpen(false);
     setAnswers({});
     setSubmitted(false);
     setSaveStatus("idle");
@@ -580,7 +595,31 @@ export default function Stories() {
                   </View>
                 ) : null}
 
-                {generated.quiz.questions.map((question, questionIndex) => (
+                <Pressable
+                  onPress={() => setQuestionsOpen((open) => !open)}
+                  disabled={!questionsUnlocked}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !questionsUnlocked, expanded: questionsOpen }}
+                  className="flex-row items-center justify-between gap-3 rounded-2xl bg-card border border-border p-4"
+                >
+                  <View className="flex-1">
+                    <Text className="text-foreground font-semibold" style={{ fontFamily }}>
+                      Questions
+                    </Text>
+                    {!questionsUnlocked ? (
+                      <Text className="text-muted text-xs mt-1" style={{ fontFamily }}>
+                        Play the story to unlock the questions after four seconds.
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Ionicons
+                    name={!questionsUnlocked ? "lock-closed-outline" : questionsOpen ? "chevron-up" : "chevron-down"}
+                    size={18}
+                    color="#8B6E66"
+                  />
+                </Pressable>
+
+                {questionsOpen && generated.quiz.questions.map((question, questionIndex) => (
                   <View key={`${questionIndex}-${question.question}`} className="rounded-2xl bg-card border border-border p-4">
                     <Text className="text-muted text-xs font-semibold uppercase tracking-wide mb-2" style={{ fontFamily }}>
                       Question {questionIndex + 1}
@@ -681,7 +720,7 @@ export default function Stories() {
                       </Text>
                     </Pressable>
                   </>
-                ) : (
+                ) : questionsOpen ? (
                   <Pressable
                     onPress={handleSubmitAnswers}
                     disabled={generated.quiz.questions.some((_, index) => !answers[index])}
@@ -699,7 +738,7 @@ export default function Stories() {
                       Check answers
                     </Text>
                   </Pressable>
-                )}
+                ) : null}
               </View>
             )}
           </ScrollView>
