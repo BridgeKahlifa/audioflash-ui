@@ -259,6 +259,8 @@ export default function Stories() {
         queryClient.invalidateQueries({ queryKey: queryKeys.entitlements(userId) });
       } else if (error instanceof ApiError && error.status === 429) {
         setErrorMessage("You've hit the generation limit. Try again in an hour.");
+      } else if (error instanceof ApiError && error.status === 502) {
+        setErrorMessage("Error with AI provider. Please try your request again.");
       } else if (error instanceof ApiError && error.status === 422) {
         setErrorMessage("That prompt couldn't be used. Please try a different one.");
       } else {
