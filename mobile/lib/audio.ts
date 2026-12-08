@@ -445,6 +445,10 @@ export async function isSpeechPlaying(): Promise<boolean> {
   }
 }
 
+export async function resumeSpeaking(): Promise<void> {
+  await Speech.resume();
+}
+
 export function pauseSpeaking(): void {
   if (webSpeakTimer) {
     clearTimeout(webSpeakTimer);

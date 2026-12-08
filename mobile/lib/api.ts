@@ -673,12 +673,19 @@ export interface ApiStoryQuizResult {
   created_at: string;
 }
 
+export interface StoryListeningMetrics {
+  playback_count: number;
+  slowdown_fraction: number;
+  answer_seconds: number;
+}
+
 export interface ApiSubmitStoryQuizResult {
   language_id: string;
   topic: string;
   difficulty_level: number;
   questions: ApiStoryQuizQuestion[];
   answers: ApiStoryQuizChoice["id"][];
+  listening?: StoryListeningMetrics;
 }
 
 export async function submitStoryQuizResult(
