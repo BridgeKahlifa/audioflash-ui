@@ -1197,6 +1197,7 @@ export async function removeDeckFlashcard(
 export interface SpeakingPrompt {
   scenario: string;
   vocabulary: string | null;
+  vocabulary_romanized?: string | null;
 }
 
 export interface SpeakingGrade {
@@ -1204,13 +1205,14 @@ export interface SpeakingGrade {
   vocabulary_used: boolean | null;
   feedback: string;
   example: string;
+  example_romanized?: string | null;
 }
 
-export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null) {
+export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null, difficulty: number) {
   return parseJson<SpeakingPrompt>(await apiFetch(`${API_BASE_URL}/speaking/prompt`, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ language_id: languageId, deck_id: deckId }),
+    body: JSON.stringify({ language_id: languageId, deck_id: deckId, difficulty }),
   }));
 }
 
@@ -1223,16 +1225,27 @@ export async function transcribeSpeaking(token: string | undefined, languageId: 
   } else {
     body.append("audio", { uri, name: "answer.m4a", type: "audio/mp4" } as unknown as Blob);
   }
-  return parseJson<{ transcript: string }>(await apiFetch(
+  return parseJson<{ transcript: string; romanized?: string | null }>(await apiFetch(
     `${API_BASE_URL}/speaking/transcribe?language_id=${encodeURIComponent(languageId)}`,
     { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body },
   ));
 }
 
-export async function gradeSpeaking(token: string | undefined, languageId: string, prompt: SpeakingPrompt, transcript: string) {
+export async function gradeSpeaking(token: string | undefined, languageId: string, prompt: SpeakingPrompt, transcript: string, difficulty: number) {
   return parseJson<SpeakingGrade>(await apiFetch(`${API_BASE_URL}/speaking/grade`, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ language_id: languageId, prompt, transcript }),
+    body: JSON.stringify({ language_id: languageId, prompt, transcript, difficulty }),
   }));
+}
+
+
+export async function fetchSpeakingExampleAudio(token: string | undefined, languageId: string, example: string) {
+  const response = await apiFetch(`${API_BASE_URL}/speaking/example-audio`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ language_id: languageId, example }),
+  });
+  if (!response.ok) throw await buildApiError(response);
+  return response.arrayBuffer();
 }

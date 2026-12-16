@@ -2,11 +2,11 @@ import { Ionicons } from "@expo/vector-icons";
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LanguagePickerModal } from "../components/LanguagePickerModal";
 import { useAuth } from "../lib/auth-context";
-import { createSpeakingPrompt, gradeSpeaking, transcribeSpeaking, type SpeakingGrade, type SpeakingPrompt } from "../lib/api";
+import { createSpeakingPrompt, fetchSpeakingExampleAudio, gradeSpeaking, transcribeSpeaking, type SpeakingGrade, type SpeakingPrompt } from "../lib/api";
 import { speakText, stopSpeaking } from "../lib/audio";
 import { useDecks, useLanguages } from "../lib/queries";
 
@@ -26,6 +26,10 @@ export default function SpeakingPractice() {
   const { data: languages = [] } = useLanguages();
   const { data: decks = [] } = useDecks();
   const [languageId, setLanguageId] = useState<string | null>(null);
+  const [difficulty, setDifficulty] = useState(1);
+  const [deckSearch, setDeckSearch] = useState("");
+  const [transcriptRomanized, setTranscriptRomanized] = useState<string | null>(null);
+  const audioContext = useRef<AudioContext | null>(null);
   const [deckId, setDeckId] = useState<string | null>(null);
   const [showLanguages, setShowLanguages] = useState(false);
   const [prompt, setPrompt] = useState<SpeakingPrompt | null>(null);
@@ -42,6 +46,12 @@ export default function SpeakingPractice() {
   const language = languages.find((item) => item.id === (languageId ?? profile?.target_language_ids?.[0]))
     ?? languages.find((item) => !item.language.toLowerCase().includes("coming soon"));
   const token = session?.access_token;
+  const availableDecks = decks.filter(
+    (deck) => deck.language_id === language?.id && !deck.archived_at && (deck.card_count ?? 0) > 0,
+  );
+  const deckMatches = availableDecks.filter(
+    (deck) => deck.name.toLowerCase().includes(deckSearch.trim().toLowerCase()),
+  );
 
   useEffect(() => {
     active.current = true;
@@ -49,6 +59,7 @@ export default function SpeakingPractice() {
       active.current = false;
       if (timer.current !== null) clearTimeout(timer.current);
       stopSpeaking();
+      void audioContext.current?.close().catch(console.error);
       void setAudioModeAsync({ allowsRecording: false }).catch(console.error);
     };
   }, []);
@@ -72,7 +83,7 @@ export default function SpeakingPractice() {
     if (!language) return;
     void run(async () => {
       stopSpeaking();
-      const question = await createSpeakingPrompt(token, language.id, deckId);
+      const question = await createSpeakingPrompt(token, language.id, deckId, difficulty);
       if (!active.current) return;
       setPrompt(question);
       setTranscript("");
@@ -121,14 +132,39 @@ export default function SpeakingPractice() {
       if (!active.current) return;
       if (!result.transcript.trim()) throw new Error("We didn't catch that. Please record again.");
       setTranscript(result.transcript);
+      setTranscriptRomanized(result.romanized ?? null);
     });
   }
 
   function confirmTranscript() {
     if (!language || !prompt) return;
     void run(async () => {
-      const result = await gradeSpeaking(token, language.id, prompt, transcript);
+      const result = await gradeSpeaking(token, language.id, prompt, transcript, difficulty);
       if (active.current) setGrade(result);
+    });
+  }
+
+  function playExample() {
+    if (!grade || !language) return;
+    void run(async () => {
+      if (Platform.OS !== "web") {
+        await speakText(grade.example, language.language);
+        return;
+      }
+
+      const context = audioContext.current ?? new AudioContext();
+      audioContext.current = context;
+      await context.resume();
+      const bytes = await fetchSpeakingExampleAudio(token, language.id, grade.example);
+      const audio = await context.decodeAudioData(bytes);
+      if (!active.current) return;
+      const source = context.createBufferSource();
+      source.buffer = audio;
+      source.connect(context.destination);
+      await new Promise<void>((resolve) => {
+        source.onended = () => resolve();
+        source.start();
+      });
     });
   }
 
@@ -149,8 +185,24 @@ export default function SpeakingPractice() {
               <Text className="text-muted">Language</Text>
               <Text className="font-semibold text-foreground">{language?.language ?? "Choose a language"}</Text>
             </Pressable>
+            <Text className="font-semibold text-foreground">Difficulty</Text>
+            <View className="flex-row flex-wrap gap-2">
+              {["Beginner", "Elementary", "Intermediate", "Upper intermediate", "Advanced"].map((label, index) => (
+                <Pressable key={label} accessibilityRole="radio" disabled={busy}
+                  accessibilityState={{ checked: difficulty === index + 1 }}
+                  onPress={() => setDifficulty(index + 1)}
+                  className={`rounded-xl border px-3 py-2 ${difficulty === index + 1 ? "border-primary bg-accent" : "border-border bg-card"}`}>
+                  <Text className="text-foreground">{label}</Text>
+                </Pressable>
+              ))}
+            </View>
             <Text className="font-semibold text-foreground">Vocabulary</Text>
-            {[{ id: null, name: "General practice" }, ...decks.filter((deck) => deck.language_id === language?.id && !deck.archived_at && (deck.card_count ?? 0) > 0)]
+            {availableDecks.length ? (
+              <TextInput value={deckSearch} onChangeText={setDeckSearch} placeholder="Search decks"
+                accessibilityLabel="Search decks" className="rounded-xl border border-border bg-card p-3 text-foreground" />
+            ) : null}
+            {deckSearch.trim() && deckMatches.length === 0 ? <Text className="text-muted">No decks match your search.</Text> : null}
+            {[{ id: null, name: "General practice" }, ...deckMatches]
               .map((deck) => (
                 <Pressable key={deck.id ?? "general"} accessibilityRole="radio" disabled={busy}
                   accessibilityState={{ checked: deckId === deck.id }} onPress={() => setDeckId(deck.id)}
@@ -163,9 +215,10 @@ export default function SpeakingPractice() {
         ) : (
           <>
             <View className="gap-2 rounded-2xl border border-border bg-card p-4">
-              <Text className="text-sm text-muted">{language?.language}</Text>
+              <Text className="text-sm text-muted">{language?.language} · Level {difficulty}</Text>
               <Text className="text-lg font-semibold text-foreground">{prompt.scenario}</Text>
               {prompt.vocabulary ? <Text className="text-primary">Use {prompt.vocabulary} from your deck.</Text> : null}
+              {prompt.vocabulary_romanized ? <Text className="text-muted">{prompt.vocabulary_romanized}</Text> : null}
             </View>
             {recording ? (
               <Action label={`Done recording · ${Math.floor(recorderState.durationMillis / 1000)}s`} onPress={finishRecording} />
@@ -176,6 +229,7 @@ export default function SpeakingPractice() {
               <View className="gap-2 rounded-2xl border border-border bg-card p-4">
                 <Text className="font-semibold text-foreground">What we heard</Text>
                 <Text className="text-foreground">{transcript}</Text>
+                {transcriptRomanized ? <Text className="text-muted">{transcriptRomanized}</Text> : null}
                 {!grade ? <Action label="Confirm and grade" onPress={confirmTranscript} disabled={busy || recording} /> : null}
               </View>
             ) : null}
@@ -187,9 +241,8 @@ export default function SpeakingPractice() {
                   <Text className="text-foreground">{grade.vocabulary_used ? "You used the deck word." : "Try using the deck word."}</Text>
                 ) : null}
                 <Text className="text-foreground">{grade.example}</Text>
-                <Action label="Hear example" onPress={() => {
-                  if (language) void speakText(grade.example, language.language).catch(() => setError("Couldn't play the example."));
-                }} />
+                {grade.example_romanized ? <Text className="text-muted">{grade.example_romanized}</Text> : null}
+                <Action label="Hear example" onPress={playExample} disabled={busy || recording} />
               </View>
             ) : null}
             <Pressable accessibilityRole="button" disabled={busy || recording} onPress={() => {
@@ -209,6 +262,7 @@ export default function SpeakingPractice() {
         onClose={() => setShowLanguages(false)} onToggle={(id) => {
           setLanguageId(id);
           setDeckId(null);
+          setDeckSearch("");
           setShowLanguages(false);
         }} />
     </SafeAreaView>
