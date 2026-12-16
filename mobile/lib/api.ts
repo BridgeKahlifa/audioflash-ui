@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import type { FlashcardDisplayMode } from "./types";
 import type { components } from "./generated/api-types";
 
@@ -1191,4 +1192,47 @@ export async function removeDeckFlashcard(
     { method: "DELETE", headers: authHeaders(token) },
   );
   if (!res.ok && res.status !== 404) throw await buildApiError(res);
+}
+
+export interface SpeakingPrompt {
+  scenario: string;
+  vocabulary: string | null;
+}
+
+export interface SpeakingGrade {
+  outcome: "Got it" | "Almost" | "Try again";
+  vocabulary_used: boolean | null;
+  feedback: string;
+  example: string;
+}
+
+export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null) {
+  return parseJson<SpeakingPrompt>(await apiFetch(`${API_BASE_URL}/speaking/prompt`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ language_id: languageId, deck_id: deckId }),
+  }));
+}
+
+export async function transcribeSpeaking(token: string | undefined, languageId: string, uri: string) {
+  const body = new FormData();
+  if (Platform.OS === "web") {
+    const blob = await (await fetch(uri)).blob();
+    const extension = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+    body.append("audio", blob, `answer.${extension}`);
+  } else {
+    body.append("audio", { uri, name: "answer.m4a", type: "audio/mp4" } as unknown as Blob);
+  }
+  return parseJson<{ transcript: string }>(await apiFetch(
+    `${API_BASE_URL}/speaking/transcribe?language_id=${encodeURIComponent(languageId)}`,
+    { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body },
+  ));
+}
+
+export async function gradeSpeaking(token: string | undefined, languageId: string, prompt: SpeakingPrompt, transcript: string) {
+  return parseJson<SpeakingGrade>(await apiFetch(`${API_BASE_URL}/speaking/grade`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ language_id: languageId, prompt, transcript }),
+  }));
 }
