@@ -2,7 +2,7 @@
   "expo": {
     "name": "AudioFlash",
     "slug": "audio-flash",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "scheme": "audioflash",
     "runtimeVersion": {
       "policy": "appVersion"
@@ -40,6 +40,13 @@
       "favicon": "./assets/app_icon.png"
     },
     "plugins": [
+      "expo-asset",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow AudioFlash to record your Speaking Practice answer."
+        }
+      ],
       "expo-router",
       "expo-secure-store",
       "expo-apple-authentication"

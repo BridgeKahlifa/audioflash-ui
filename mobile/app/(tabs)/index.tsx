@@ -378,6 +378,34 @@ export default function Home() {
               </View>
               <Ionicons name="chevron-forward" size={18} color="#A0A0A0" />
             </Pressable>
+            <Pressable
+              onPress={() => {
+                posthog?.capture("home_action_tapped", { action: "speaking_practice" });
+                router.push("/speaking");
+              }}
+              className="rounded-2xl p-5 bg-card border border-border flex-row items-center"
+              style={{
+                shadowColor: "#000",
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.06,
+                shadowRadius: 8,
+                elevation: 2,
+              }}
+            >
+              <View
+                className="w-12 h-12 rounded-xl items-center justify-center mr-4"
+                style={{ backgroundColor: quickActionPalette.iconContainer }}
+              >
+                <Ionicons name="mic" size={24} color={quickActionPalette.iconColor} />
+              </View>
+              <View className="flex-1">
+                <Text className="text-foreground font-semibold text-base" style={{ fontFamily }}>Speaking Practice</Text>
+                <Text className="text-muted text-sm mt-0.5" style={{ fontFamily }}>
+                  Say what you would say in a real situation
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#A0A0A0" />
+            </Pressable>
 
             {/* My Decks */}
             <Pressable
