@@ -34,6 +34,8 @@ import { MAX_FREE_DIFFICULTY } from "../lib/entitlements";
 import { queryKeys, useDecks, useEntitlements, useLanguages } from "../lib/queries";
 import { useAppTheme } from "../lib/theme-context";
 
+const CEFR_LEVELS = ["A1", "A2", "B1", "B2", "C1–C2"];
+
 const TOPIC_POOL = [
   "Ask a local how to get to the train station",
   "Buy a train ticket to the next city",
@@ -566,14 +568,14 @@ export default function Stories() {
                             selected ? "bg-primary border-primary" : "bg-card border-border"
                           } ${locked ? "opacity-40" : ""}`}
                           accessibilityRole="button"
-                          accessibilityLabel={`Difficulty ${level}${locked ? ", Pro plan required" : ""}`}
+                          accessibilityLabel={`Difficulty ${CEFR_LEVELS[level - 1]}${locked ? ", Pro plan required" : ""}`}
                           accessibilityState={{ selected, disabled: locked }}
                         >
                           <Text
                             className={selected ? "text-primary-foreground font-semibold" : "text-foreground"}
                             style={{ fontFamily }}
                           >
-                            {level}
+                            {CEFR_LEVELS[level - 1]}
                           </Text>
                         </Pressable>
                       );
@@ -581,7 +583,7 @@ export default function Stories() {
                   </View>
                   {lockHighDifficulty ? (
                     <Text className="text-muted text-xs mt-2" style={{ fontFamily }}>
-                      Levels 3–5 require Pro.
+                      B1 and above require Pro.
                     </Text>
                   ) : null}
                 </View>
@@ -622,7 +624,7 @@ export default function Stories() {
                     </Text>
                   </View>
                   <Text className="text-muted text-sm mb-4" style={{ fontFamily }}>
-                    {generated.languageName} · Level {generated.difficulty}
+                    {generated.languageName} · {CEFR_LEVELS[generated.difficulty - 1]}
                   </Text>
                   <View className="mb-4">
                     <Pressable

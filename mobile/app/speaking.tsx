@@ -10,6 +10,13 @@ import { createSpeakingPrompt, fetchSpeakingExampleAudio, gradeSpeaking, transcr
 import { speakText, stopSpeaking } from "../lib/audio";
 import { useDecks, useLanguages } from "../lib/queries";
 
+const scenarios = [
+  "Ask where the bathroom is",
+  "Tell someone what you like to do on weekends",
+  "Ask when breakfast starts at a hotel",
+];
+const levels = ["A1", "A2", "B1", "B2", "C1–C2"];
+
 const recordingOptions = { ...RecordingPresets.HIGH_QUALITY };
 
 function Action({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
@@ -26,6 +33,8 @@ export default function SpeakingPractice() {
   const { data: languages = [] } = useLanguages();
   const { data: decks = [] } = useDecks();
   const [languageId, setLanguageId] = useState<string | null>(null);
+  const [scenario, setScenario] = useState("");
+  const [showDecks, setShowDecks] = useState(false);
   const [difficulty, setDifficulty] = useState(1);
   const [deckSearch, setDeckSearch] = useState("");
   const [transcriptRomanized, setTranscriptRomanized] = useState<string | null>(null);
@@ -42,6 +51,7 @@ export default function SpeakingPractice() {
   const recorderState = useAudioRecorderState(recorder);
   const active = useRef(false);
   const submitting = useRef(false);
+  const previousPrompts = useRef(new Map<string, SpeakingPrompt>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const language = languages.find((item) => item.id === (languageId ?? profile?.target_language_ids?.[0]))
     ?? languages.find((item) => !item.language.toLowerCase().includes("coming soon"));
@@ -83,7 +93,11 @@ export default function SpeakingPractice() {
     if (!language) return;
     void run(async () => {
       stopSpeaking();
-      const question = await createSpeakingPrompt(token, language.id, deckId, difficulty);
+      const customScenario = scenario.trim() || undefined;
+      const key = JSON.stringify([language.id, deckId, difficulty]);
+      const previous = customScenario ? undefined : previousPrompts.current.get(key);
+      const question = await createSpeakingPrompt(token, language.id, deckId, difficulty, customScenario, previous);
+      if (!customScenario) previousPrompts.current.set(key, question);
       if (!active.current) return;
       setPrompt(question);
       setTranscript("");
@@ -170,47 +184,93 @@ export default function SpeakingPractice() {
 
   return (
     <SafeAreaView className="flex-1 bg-background">
-      <ScrollView contentContainerClassName="mx-auto w-full max-w-xl gap-4 p-5">
-        <View className="flex-row items-center gap-3">
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} className="p-2">
-            <Ionicons name="arrow-back" size={22} color="#E86A4A" />
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="mx-auto w-full max-w-xl gap-6 px-5 py-6">
+        <View className="flex-row items-start gap-3">
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} className="rounded-full bg-accent p-2">
+            <Ionicons name="chevron-back" size={24} color="#E86A4A" />
           </Pressable>
-          <Text className="text-2xl font-semibold text-foreground">Speaking Practice</Text>
+          <View className="flex-1 gap-1">
+            <Text className="text-2xl font-semibold text-foreground">Speaking Practice</Text>
+            <Text className="text-muted">Write a scenario or try a random one, then respond aloud.</Text>
+          </View>
         </View>
 
         {!prompt ? (
           <>
-            <Pressable accessibilityRole="button" onPress={() => setShowLanguages(true)} disabled={busy}
-              className="rounded-xl border border-border bg-card p-4">
-              <Text className="text-muted">Language</Text>
-              <Text className="font-semibold text-foreground">{language?.language ?? "Choose a language"}</Text>
-            </Pressable>
-            <Text className="font-semibold text-foreground">Difficulty</Text>
-            <View className="flex-row flex-wrap gap-2">
-              {["Beginner", "Elementary", "Intermediate", "Upper intermediate", "Advanced"].map((label, index) => (
-                <Pressable key={label} accessibilityRole="radio" disabled={busy}
-                  accessibilityState={{ checked: difficulty === index + 1 }}
-                  onPress={() => setDifficulty(index + 1)}
-                  className={`rounded-xl border px-3 py-2 ${difficulty === index + 1 ? "border-primary bg-accent" : "border-border bg-card"}`}>
-                  <Text className="text-foreground">{label}</Text>
-                </Pressable>
-              ))}
+            <View className="gap-2">
+              <Text className="font-semibold text-foreground">Your scenario (optional)</Text>
+              <TextInput
+                accessibilityLabel="Your scenario"
+                value={scenario}
+                onChangeText={setScenario}
+                editable={!busy}
+                placeholder="Write your own scenario or leave this blank"
+                multiline
+                maxLength={300}
+                textAlignVertical="top"
+                className="min-h-28 rounded-2xl border border-border bg-card p-4 text-base text-foreground"
+              />
+              <Text className="text-sm text-muted">Leave this blank for a random prompt. Speak for up to 20 seconds.</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {scenarios.map((suggestion) => (
+                  <Pressable key={suggestion} accessibilityRole="button" disabled={busy}
+                    onPress={() => setScenario(suggestion)} className="rounded-full bg-accent px-3 py-2">
+                    <Text className="text-foreground">{suggestion}</Text>
+                  </Pressable>
+                ))}
+              </View>
             </View>
-            <Text className="font-semibold text-foreground">Vocabulary</Text>
-            {availableDecks.length ? (
-              <TextInput value={deckSearch} onChangeText={setDeckSearch} placeholder="Search decks"
-                accessibilityLabel="Search decks" className="rounded-xl border border-border bg-card p-3 text-foreground" />
-            ) : null}
-            {deckSearch.trim() && deckMatches.length === 0 ? <Text className="text-muted">No decks match your search.</Text> : null}
-            {[{ id: null, name: "General practice" }, ...deckMatches]
-              .map((deck) => (
-                <Pressable key={deck.id ?? "general"} accessibilityRole="radio" disabled={busy}
-                  accessibilityState={{ checked: deckId === deck.id }} onPress={() => setDeckId(deck.id)}
-                  className={`rounded-xl border p-3 ${deckId === deck.id ? "border-primary bg-accent" : "border-border bg-card"}`}>
-                  <Text className="text-foreground">{deck.name}</Text>
-                </Pressable>
-              ))}
-            <Action label={busy ? "Getting a prompt…" : "Get a prompt"} onPress={nextPrompt} disabled={busy || !language} />
+            <View className="gap-2">
+              <Text className="font-semibold text-foreground">Use a deck (optional)</Text>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: showDecks }}
+                onPress={() => setShowDecks(!showDecks)} disabled={busy}
+                className="flex-row items-center justify-between rounded-2xl border border-border bg-card p-4">
+                <Text className="text-foreground">{availableDecks.find((deck) => deck.id === deckId)?.name ?? "No deck · general practice"}</Text>
+                <Ionicons name={showDecks ? "chevron-up" : "chevron-down"} size={18} color="#8B6E66" />
+              </Pressable>
+              {showDecks ? (
+                <View className="gap-2">
+                  <TextInput value={deckSearch} onChangeText={setDeckSearch} placeholder="Search decks"
+                    accessibilityLabel="Search decks" className="rounded-xl border border-border bg-card p-3 text-foreground" />
+                  {deckMatches.length === 0 ? <Text className="text-muted">No matching decks.</Text> : null}
+                  {[{ id: null, name: "No deck · general practice" }, ...deckMatches].map((deck) => (
+                    <Pressable key={deck.id ?? "general"} accessibilityRole="radio" disabled={busy}
+                      accessibilityState={{ checked: deckId === deck.id }} onPress={() => {
+                        setDeckId(deck.id);
+                        setShowDecks(false);
+                        setDeckSearch("");
+                      }} className="rounded-xl border border-border bg-card p-3">
+                      <Text className="text-foreground">{deck.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+            <View className="gap-2">
+              <Text className="font-semibold text-foreground">Language</Text>
+              <Pressable accessibilityRole="button" onPress={() => setShowLanguages(true)} disabled={busy}
+                className="flex-row items-center justify-between rounded-2xl border border-border bg-card p-4">
+                <Text className="text-foreground">{language?.language ?? "Choose a language"}</Text>
+                <Ionicons name="chevron-down" size={18} color="#8B6E66" />
+              </Pressable>
+            </View>
+            <View className="gap-2">
+              <Text className="font-semibold text-foreground">Difficulty</Text>
+              <View className="flex-row gap-2">
+                {levels.map((label, index) => (
+                  <Pressable key={label} accessibilityRole="radio" accessibilityLabel={`Level ${index + 1}`}
+                    disabled={busy} accessibilityState={{ checked: difficulty === index + 1 }}
+                    onPress={() => setDifficulty(index + 1)}
+                    className={`flex-1 items-center rounded-xl border py-3 ${difficulty === index + 1 ? "border-primary bg-primary" : "border-border bg-card"}`}>
+                    <Text className={difficulty === index + 1 ? "font-semibold text-primary-foreground" : "text-foreground"}>
+                      {index + 1}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+            <Action label={busy ? "Starting practice…" : "Start practice"} onPress={nextPrompt}
+              disabled={busy || !language} />
           </>
         ) : (
           <>

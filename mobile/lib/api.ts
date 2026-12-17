@@ -161,7 +161,11 @@ export const API_CONFIG_ERROR = rawApiBaseUrl
   ? null
   : "Missing required environment variable: EXPO_PUBLIC_API_BASE_URL";
 
-export const API_BASE_URL = rawApiBaseUrl.replace(/\/$/, "");
+const webApiPath = process.env.EXPO_PUBLIC_HTTPS_API_PATH;
+export const API_BASE_URL = Platform.OS === "web" &&
+  typeof window !== "undefined" && window.location.protocol === "https:" && webApiPath
+  ? webApiPath
+  : rawApiBaseUrl.replace(/\/$/, "");
 
 const SHOULD_LOG_API = typeof __DEV__ !== "undefined" && __DEV__;
 
@@ -1195,6 +1199,7 @@ export async function removeDeckFlashcard(
 }
 
 export interface SpeakingPrompt {
+  variation?: number | null;
   scenario: string;
   vocabulary: string | null;
   vocabulary_romanized?: string | null;
@@ -1208,11 +1213,11 @@ export interface SpeakingGrade {
   example_romanized?: string | null;
 }
 
-export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null, difficulty: number) {
+export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null, difficulty: number, scenario?: string, previous?: SpeakingPrompt) {
   return parseJson<SpeakingPrompt>(await apiFetch(`${API_BASE_URL}/speaking/prompt`, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ language_id: languageId, deck_id: deckId, difficulty }),
+    body: JSON.stringify({ language_id: languageId, deck_id: deckId, difficulty, scenario, previous_scenario: previous?.scenario, previous_variation: previous?.variation }),
   }));
 }
 
