@@ -1203,6 +1203,7 @@ export interface SpeakingPrompt {
   scenario: string;
   vocabulary: string | null;
   vocabulary_romanized?: string | null;
+  vocabulary_translation?: string | null;
 }
 
 export interface SpeakingGrade {
@@ -1213,11 +1214,11 @@ export interface SpeakingGrade {
   example_romanized?: string | null;
 }
 
-export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null, difficulty: number, scenario?: string, previous?: SpeakingPrompt) {
+export async function createSpeakingPrompt(token: string | undefined, languageId: string, deckId: string | null, difficulty: number, scenario?: string, previous?: SpeakingPrompt, recent?: string[]) {
   return parseJson<SpeakingPrompt>(await apiFetch(`${API_BASE_URL}/speaking/prompt`, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ language_id: languageId, deck_id: deckId, difficulty, scenario, previous_scenario: previous?.scenario, previous_variation: previous?.variation }),
+    body: JSON.stringify({ language_id: languageId, deck_id: deckId, difficulty, scenario, previous_scenario: previous?.scenario, previous_variation: previous?.variation, recent_scenarios: recent }),
   }));
 }
 

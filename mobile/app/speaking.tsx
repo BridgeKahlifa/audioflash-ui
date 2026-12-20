@@ -10,11 +10,8 @@ import { createSpeakingPrompt, fetchSpeakingExampleAudio, gradeSpeaking, transcr
 import { speakText, stopSpeaking } from "../lib/audio";
 import { useDecks, useLanguages } from "../lib/queries";
 
-const scenarios = [
-  "Ask where the bathroom is",
-  "Tell someone what you like to do on weekends",
-  "Ask when breakfast starts at a hotel",
-];
+import { pickSpeakingSuggestions } from "../lib/speaking-suggestions";
+
 const levels = ["A1", "A2", "B1", "B2", "C1–C2"];
 
 const recordingOptions = { ...RecordingPresets.HIGH_QUALITY };
@@ -34,6 +31,7 @@ export default function SpeakingPractice() {
   const { data: decks = [] } = useDecks();
   const [languageId, setLanguageId] = useState<string | null>(null);
   const [scenario, setScenario] = useState("");
+  const [suggestions, setSuggestions] = useState(pickSpeakingSuggestions);
   const [showDecks, setShowDecks] = useState(false);
   const [difficulty, setDifficulty] = useState(1);
   const [deckSearch, setDeckSearch] = useState("");
@@ -52,6 +50,7 @@ export default function SpeakingPractice() {
   const active = useRef(false);
   const submitting = useRef(false);
   const previousPrompts = useRef(new Map<string, SpeakingPrompt>());
+  const recentPrompts = useRef(new Map<string, string[]>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const language = languages.find((item) => item.id === (languageId ?? profile?.target_language_ids?.[0]))
     ?? languages.find((item) => !item.language.toLowerCase().includes("coming soon"));
@@ -96,8 +95,12 @@ export default function SpeakingPractice() {
       const customScenario = scenario.trim() || undefined;
       const key = JSON.stringify([language.id, deckId, difficulty]);
       const previous = customScenario ? undefined : previousPrompts.current.get(key);
-      const question = await createSpeakingPrompt(token, language.id, deckId, difficulty, customScenario, previous);
-      if (!customScenario) previousPrompts.current.set(key, question);
+      const recent = recentPrompts.current.get(language.id) ?? [];
+      const question = await createSpeakingPrompt(token, language.id, deckId, difficulty, customScenario, previous, recent);
+      if (!customScenario) {
+        previousPrompts.current.set(key, question);
+        recentPrompts.current.set(language.id, [...recent, question.scenario].slice(-12));
+      }
       if (!active.current) return;
       setPrompt(question);
       setTranscript("");
@@ -212,7 +215,7 @@ export default function SpeakingPractice() {
               />
               <Text className="text-sm text-muted">Leave this blank for a random prompt. Speak for up to 20 seconds.</Text>
               <View className="flex-row flex-wrap gap-2">
-                {scenarios.map((suggestion) => (
+                {suggestions.map((suggestion) => (
                   <Pressable key={suggestion} accessibilityRole="button" disabled={busy}
                     onPress={() => setScenario(suggestion)} className="rounded-full bg-accent px-3 py-2">
                     <Text className="text-foreground">{suggestion}</Text>
@@ -277,8 +280,14 @@ export default function SpeakingPractice() {
             <View className="gap-2 rounded-2xl border border-border bg-card p-4">
               <Text className="text-sm text-muted">{language?.language} · Level {difficulty}</Text>
               <Text className="text-lg font-semibold text-foreground">{prompt.scenario}</Text>
-              {prompt.vocabulary ? <Text className="text-primary">Use {prompt.vocabulary} from your deck.</Text> : null}
-              {prompt.vocabulary_romanized ? <Text className="text-muted">{prompt.vocabulary_romanized}</Text> : null}
+              {prompt.vocabulary ? (
+                <View className="gap-1 rounded-xl bg-accent p-3">
+                  <Text className="text-sm font-semibold text-muted">Word to use</Text>
+                  {prompt.vocabulary_romanized ? <Text className="text-muted">{prompt.vocabulary_romanized}</Text> : null}
+                  <Text className="text-lg font-semibold text-foreground">{prompt.vocabulary}</Text>
+                  {prompt.vocabulary_translation ? <Text className="text-foreground">{prompt.vocabulary_translation}</Text> : null}
+                </View>
+              ) : null}
             </View>
             {recording ? (
               <Action label={`Done recording · ${Math.floor(recorderState.durationMillis / 1000)}s`} onPress={finishRecording} />
@@ -307,6 +316,7 @@ export default function SpeakingPractice() {
             ) : null}
             <Pressable accessibilityRole="button" disabled={busy || recording} onPress={() => {
               setPrompt(null);
+              setSuggestions(pickSpeakingSuggestions());
               setTranscript("");
               setGrade(null);
               setError("");
